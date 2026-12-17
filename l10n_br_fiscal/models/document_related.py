@@ -69,6 +69,30 @@ class DocumentRelated(models.Model):
         string="Valor Total", currency_field="currency_id"
     )
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        records = super().create(vals_list)
+        records._check_document_related_access()
+        return records
+
+    def write(self, vals):
+        result = super().write(vals)
+        if "document_id" in vals:
+            # The record rules are checked before the write only: check them
+            # again so that a reference cannot be moved to a document of a
+            # company the user has no access to.
+            self.check_access_rule("write")
+        if "document_id" in vals or "document_related_id" in vals:
+            # a reference moved to a document of the user keeps its referenced
+            # document, which must be readable too
+            self._check_document_related_access()
+        return result
+
+    def _check_document_related_access(self):
+        """The referenced document must be readable by the user, so that no
+        document of another company can be referenced through its id."""
+        self.document_related_id.check_access_rule("read")
+
     @api.constrains("document_key")
     def _check_key(self):
         for record in self:
