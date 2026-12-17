@@ -847,3 +847,198 @@ class TestSpecModel(TransactionCase, FakeModelLoader):
         access_data = []
         mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
         self.assertEqual([row[0] for row in access_data], ["access_spec_mixin_manager"])
+
+    def _load_auto_access(self, model_name, access_data):
+        self.env["ir.model.access"].load(
+            [
+                "id",
+                "name",
+                "model_id/id",
+                "group_id/id",
+                "perm_read",
+                "perm_write",
+                "perm_create",
+                "perm_unlink",
+            ],
+            access_data,
+        )
+        return self.env["ir.model.access"].search(
+            [
+                ("name", "=", f"access_{model_name.replace('.', '_')}_user"),
+                ("model_id", "=", self.env["ir.model"]._get(model_name).id),
+            ]
+        )
+
+    def _access_perms(self, access):
+        return tuple(
+            "1" if access[name] else "0"
+            for name in ("perm_read", "perm_write", "perm_create", "perm_unlink")
+        )
+
+    def test_auto_access_policy_updates_the_previous_auto_rule(self):
+        mixin = type(self.env["spec.mixin"])
+        access_data = []
+        mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
+        previous = self._load_auto_access("spec.mixin", access_data)
+        # read-only without a schema policy
+        self.assertEqual(self._access_perms(previous), ("1", "0", "0", "0"))
+
+        with patch.object(
+            mixin, "_spec_user_access_perms", ("1", "0", "1", "0"), create=True
+        ):
+            access_data = []
+            mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
+            self.assertEqual(
+                [row[0] for row in access_data], ["access_spec_mixin_user"]
+            )
+            access = self._load_auto_access("spec.mixin", access_data)
+            self.assertEqual(access, previous)
+            self.assertEqual(self._access_perms(access), ("1", "0", "1", "0"))
+
+            # a second run finds the rule up to date and fills nothing
+            access_data = []
+            mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
+            self.assertEqual(access_data, [])
+
+    def test_auto_access_keeps_a_declared_rule(self):
+        mixin = type(self.env["spec.mixin"])
+        declared = self.env["ir.model.access"].create(
+            {
+                "name": "access_spec_mixin_user",
+                "model_id": self.env["ir.model"]._get("spec.mixin").id,
+                "group_id": self.env.ref("base.group_user").id,
+                "perm_read": True,
+            }
+        )
+        self.env["ir.model.data"].create(
+            {
+                "module": "spec_driven_model",
+                "name": "access_spec_mixin_user",
+                "model": "ir.model.access",
+                "res_id": declared.id,
+            }
+        )
+        with patch.object(
+            mixin, "_spec_user_access_perms", ("1", "0", "1", "0"), create=True
+        ):
+            access_data = []
+            mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
+        self.assertEqual([row[0] for row in access_data], ["access_spec_mixin_manager"])
+        self.assertEqual(self._access_perms(declared), ("1", "0", "0", "0"))
+
+    def test_auto_access_keeps_a_custom_rule_without_schema_policy(self):
+        mixin = type(self.env["spec.mixin"])
+        access_data = []
+        mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
+        auto = self._load_auto_access("spec.mixin", access_data)
+        # an administrator opened create on the auto rule of a schema that
+        # declares no access policy
+        auto.perm_create = True
+        access_data = []
+        mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
+        self.assertNotIn("access_spec_mixin_user", [row[0] for row in access_data])
+        self.assertEqual(self._access_perms(auto), ("1", "0", "1", "0"))
+
+    def test_auto_access_updates_the_auto_rule_beside_a_namesake(self):
+        mixin = type(self.env["spec.mixin"])
+        access_data = []
+        mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
+        auto = self._load_auto_access("spec.mixin", access_data)
+        # another rule whose name matches the model, e.g. a copy made in the
+        # interface
+        self.env["ir.model.access"].create(
+            {
+                "name": "spec_mixin",
+                "model_id": self.env["ir.model"]._get("spec.mixin").id,
+                "group_id": self.env.ref("base.group_system").id,
+                "perm_read": True,
+            }
+        )
+        # both rules found by name, then the auto rule renamed in the
+        # interface and found by its xmlid only
+        for rename in (False, True):
+            auto.perm_create = False
+            if rename:
+                auto.name = "Spec mixin users"
+            with patch.object(
+                mixin, "_spec_user_access_perms", ("1", "0", "1", "0"), create=True
+            ):
+                access_data = []
+                mixin._auto_fill_access_data(
+                    self.env, "spec_driven_model", access_data
+                )
+            self.assertIn("access_spec_mixin_user", [row[0] for row in access_data])
+            self.assertEqual(self._load_auto_access("spec.mixin", access_data), auto)
+            self.assertEqual(self._access_perms(auto), ("1", "0", "1", "0"))
+
+    def test_auto_access_updates_an_auto_rule_moved_to_another_group(self):
+        mixin = type(self.env["spec.mixin"])
+        user_group = self.env.ref(
+            mixin._spec_access_group(self.env, "spec_driven_model", "user")
+        )
+        with patch.object(
+            mixin, "_spec_user_access_perms", ("1", "0", "1", "0"), create=True
+        ):
+            access_data = []
+            mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
+            auto = self._load_auto_access("spec.mixin", access_data)
+            # an administrator moved the auto rule to another group, keeping
+            # the permissions of the policy
+            auto.group_id = self.env.ref("base.group_system")
+            access_data = []
+            mixin._auto_fill_access_data(self.env, "spec_driven_model", access_data)
+        self.assertIn("access_spec_mixin_user", [row[0] for row in access_data])
+        self.assertEqual(self._load_auto_access("spec.mixin", access_data), auto)
+        self.assertEqual(auto.group_id, user_group)
+        self.assertEqual(self._access_perms(auto), ("1", "0", "1", "0"))
+
+    def test_auto_access_ignores_its_xmlid_on_another_record(self):
+        mixin = type(self.env["spec.mixin"])
+        partner_model = self.env["ir.model"]._get("res.partner")
+        # a rule declared beside the schema, named like the model: it stands
+        # for both the user and the manager access
+        self.env["ir.model.access"].create(
+            {
+                "name": "spec_mixin",
+                "model_id": self.env["ir.model"]._get("spec.mixin").id,
+                "group_id": self.env.ref("base.group_user").id,
+                "perm_read": True,
+            }
+        )
+        record_rule = self.env["ir.rule"].create(
+            {
+                "name": "Imported rule",
+                "model_id": self.env["ir.model"]._get("spec.mixin").id,
+                "domain_force": "[(1, '=', 1)]",
+            }
+        )
+        other_access = self.env["ir.model.access"].create(
+            {
+                "name": "Partner access",
+                "model_id": partner_model.id,
+                "group_id": self.env.ref("base.group_system").id,
+                "perm_read": True,
+            }
+        )
+        # the xmlid of the auto rule held by a record rule of the schema model,
+        # then by an access of another model
+        for record in (record_rule, other_access):
+            xmlid = self.env["ir.model.data"].create(
+                {
+                    "module": "__import__",
+                    "name": "access_spec_mixin_user",
+                    "model": record._name,
+                    "res_id": record.id,
+                }
+            )
+            with patch.object(
+                mixin, "_spec_user_access_perms", ("1", "0", "1", "0"), create=True
+            ):
+                access_data = []
+                mixin._auto_fill_access_data(
+                    self.env, "spec_driven_model", access_data
+                )
+            self.assertEqual(access_data, [])
+            xmlid.unlink()
+        self.assertEqual(other_access.model_id, partner_model)
+        self.assertEqual(self._access_perms(other_access), ("1", "0", "0", "0"))
