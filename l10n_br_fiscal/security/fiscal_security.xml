@@ -70,6 +70,15 @@
         <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
     </record>
 
+    <record id="l10n_br_fiscal_document_related_rule" model="ir.rule">
+        <field name="name">Fiscal Document Related multi-company</field>
+        <field name="model_id" ref="model_l10n_br_fiscal_document_related" />
+        <field eval="True" name="global" />
+        <field
+            name="domain_force"
+        >['|', ('document_id', '=', False), ('document_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
     <record id="l10n_br_fiscal_document_line_report_rule" model="ir.rule">
         <field name="name">Fiscal Document Lines Analysis multi-company</field>
         <field name="model_id" ref="model_l10n_br_fiscal_document_line_report" />
