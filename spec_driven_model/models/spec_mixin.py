@@ -439,9 +439,42 @@ class SpecMixin(models.AbstractModel):
         return "base.group_user" if suffix == "user" else "base.group_system"
 
     @classmethod
+    def _spec_auto_access_user_perms(cls):
+        """
+        Read, write, create and unlink permissions ("1" or "0") of the access
+        filled for the user group of the remaining spec models. Read-only by
+        default; a schema mixin can open more, e.g. create for the models built
+        when a document is imported, by setting the class attribute
+        _spec_user_access_perms. A method override in the schema mixin would
+        never run: this root mixin comes before it in the MRO.
+        """
+        return getattr(cls, "_spec_user_access_perms", ("1", "0", "0", "0"))
+
+    @classmethod
+    def _spec_auto_access_outdated(cls, access, access_name, perms):
+        """
+        Whether access is the single user access filled by an earlier run and
+        its permissions differ from perms.
+        """
+        if len(access) != 1:
+            return False
+        if access.get_external_id()[access.id] != f"__import__.{access_name}":
+            return False
+        current = tuple(
+            "1" if access[name] else "0"
+            for name in ("perm_read", "perm_write", "perm_create", "perm_unlink")
+        )
+        return current != tuple(perms)
+
+    @classmethod
     def _auto_fill_access_data(cls, env, module_name: str, access_data: list):
         """
         Fill access_data with a default user and a default manager access.
+
+        The user access follows _spec_auto_access_user_perms. A user access
+        filled by an earlier run (xmlid __import__.access_<model>_user) with
+        other permissions is filled again, so the load updates it; an access
+        declared by a module is never touched.
         """
 
         user_group = cls._spec_access_group(env, module_name, "user")
@@ -453,11 +486,15 @@ class SpecMixin(models.AbstractModel):
             model_id = f"{module_name}_spec.model_{underline_name}"
         model = env["ir.model"]._get(cls._name)
         user_access_name = f"access_{underline_name}_user"
-        if not env["ir.model.access"].search(
+        user_perms = cls._spec_auto_access_user_perms()
+        user_access = env["ir.model.access"].search(
             [
                 ("name", "in", [underline_name, user_access_name]),
                 ("model_id", "=", model.id),
             ]
+        )
+        if not user_access or cls._spec_auto_access_outdated(
+            user_access, user_access_name, user_perms
         ):
             access_data.append(
                 [
@@ -465,10 +502,7 @@ class SpecMixin(models.AbstractModel):
                     user_access_name,
                     model_id,
                     user_group,
-                    "1",
-                    "0",
-                    "0",
-                    "0",
+                    *user_perms,
                 ]
             )
         manager_access_name = f"access_{underline_name}_manager"
