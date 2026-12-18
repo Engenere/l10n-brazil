@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<odoo>
+    <!-- LC 87/1996, art. 13, par. 1, III, added by LC 227/2026 -->
+    <record id="tax_group_is" model="l10n_br_fiscal.tax.group">
+        <field name="add_to_icms_base" eval="True" />
+    </record>
+</odoo>

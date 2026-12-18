@@ -123,6 +123,11 @@ ICMS_DIFAL_INSIDE_BASE = [
 ]
 
 
+# Limit of passes of the fiscal engine to settle the ICMS base with the
+# taxes that are added to it and have the ICMS out of their own base
+ICMS_BASE_RTC_MAX_PASSES = 10
+
+
 ICSM_CST_CSOSN_ST_BASE = ["10", "30", "70", "90", "201", "202", "203", "900"]
 
 ICMS_CST_RELIEF = ["20", "30", "40", "41", "50", "70", "90"]
