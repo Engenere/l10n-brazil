@@ -51,6 +51,10 @@
                             attrs="{'invisible': [('tax_domain', 'not in', ('pis', 'cofins', 'pisst', 'cofinsst', 'pis_wh', 'cofins_wh'))]}"
                         />
                         <field name="base_with_additional_values" />
+                        <field
+                            name="add_to_icms_base"
+                            attrs="{'invisible': [('tax_domain', 'not in', ('is', 'ibs', 'cbs'))]}"
+                        />
                     </group>
                     <notebook>
                         <page name="taxes" string="Taxes">
