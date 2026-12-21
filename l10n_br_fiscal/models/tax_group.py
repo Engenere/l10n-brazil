@@ -54,6 +54,16 @@ class TaxGroup(models.Model):
         default=True,
     )
 
+    # IS / IBS / CBS
+    add_to_icms_base = fields.Boolean(
+        string="Add the Tax Value to the ICMS Base",
+        help="The value of the tax is in the base of the ICMS, the ICMS ST and "
+        "the ICMS of the Simples Nacional (the FCP and the DIFAL follow the "
+        "ICMS base). The IS is in the base by law. For the IBS and the CBS the "
+        "law does not say it and the tax authorities understand that they are "
+        "in the base once they are charged from the customer.",
+    )
+
     tax_ids = fields.One2many(
         comodel_name="l10n_br_fiscal.tax", inverse_name="tax_group_id", string="Taxes"
     )

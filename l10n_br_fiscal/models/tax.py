@@ -21,10 +21,12 @@ from ..constants.fiscal import (
     TAX_DOMAIN_IBS,
     TAX_DOMAIN_ICMS,
     TAX_DOMAIN_ICMS_FCP,
+    TAX_DOMAIN_ICMS_SN,
     TAX_DOMAIN_ICMS_ST,
     TAX_DOMAIN_RTC,
 )
 from ..constants.icms import (
+    ICMS_BASE_RTC_MAX_PASSES,
     ICMS_BASE_TYPE,
     ICMS_BASE_TYPE_DEFAULT,
     ICMS_CST_RELIEF,
@@ -39,6 +41,9 @@ from ..constants.icms import (
 
 # Taxes whose reduction applies to the rate (pRedAliq), never to the base
 TAX_DOMAINS_RATE_REDUCTION = (TAX_DOMAIN_IBS, TAX_DOMAIN_CBS)
+
+# Taxes whose base takes the taxes of the groups set to add to the ICMS base
+TAX_DOMAINS_ICMS_BASE_RTC = (TAX_DOMAIN_ICMS, TAX_DOMAIN_ICMS_SN, TAX_DOMAIN_ICMS_ST)
 
 TAX_DICT_VALUES = {
     "name": False,
@@ -494,6 +499,22 @@ class Tax(models.Model):
         return amount_estimate_tax
 
     @api.model
+    def _add_rtc_to_icms_base(self, tax_dict, **kwargs):
+        """Add the value that the taxes set to add to the ICMS base had in the
+        previous pass of compute_taxes."""
+        tax_dict["add_to_base"] += kwargs.get("icms_rtc_value", 0.00)
+
+    def _icms_base_rtc_domains(self, **kwargs):
+        """Domains of these taxes whose group adds the value to the ICMS base."""
+        tax_domains = self.mapped("tax_domain")
+        has_icms = not set(tax_domains).isdisjoint(TAX_DOMAINS_ICMS_BASE_RTC)
+        if not has_icms or self._is_import_entry(**kwargs):
+            return ()
+        return tuple(
+            self.filtered("tax_group_id.add_to_icms_base").mapped("tax_domain")
+        )
+
+    @api.model
     def _compute_icms(self, tax, taxes_dict, **kwargs):
         tax_dict = taxes_dict.get(tax.tax_domain)
         partner = kwargs.get("partner")
@@ -517,6 +538,8 @@ class Tax(models.Model):
         ):
             # Add IPI in ICMS Base
             tax_dict["add_to_base"] += tax_dict_ipi.get("tax_value", 0.00)
+
+        self._add_rtc_to_icms_base(tax_dict, **kwargs)
 
         # Adiciona na base de calculo do ICMS nos casos de entrada de importação
         if (
@@ -697,6 +720,8 @@ class Tax(models.Model):
         tax_dict_ipi = taxes_dict.get("ipi", {})
         tax_dict["add_to_base"] += tax_dict_ipi.get("tax_value", 0.00)
 
+        self._add_rtc_to_icms_base(tax_dict, **kwargs)
+
         # Get Computed ICMS Tax to Update CST
         tax_dict_icms = taxes_dict.get("icms", {})
         tax_dict_icms["cst_id"] = tax.cst_from_tax(fiscal_operation_type)
@@ -771,6 +796,8 @@ class Tax(models.Model):
 
                 tax_dict["percent_amount"] = icms_sn_percent
                 tax_dict["value_amount"] = icms_sn_percent
+
+        self._add_rtc_to_icms_base(tax_dict, **kwargs)
 
         taxes_dict.update(
             self._compute_tax_base(tax, taxes_dict.get(tax.tax_domain), **kwargs)
@@ -991,7 +1018,33 @@ class Tax(models.Model):
               that tax (base, percent, value, cst, etc., as defined in
               TAX_DICT_VALUES).
         """
+        kwargs.pop("icms_rtc_value", None)
+        rtc_domains = self._icms_base_rtc_domains(**kwargs)
+        if not rtc_domains:
+            return self._compute_taxes_pass(**kwargs)
 
+        # These taxes (IS, IBS and CBS) are in the ICMS base and the ICMS is
+        # out of theirs, so each pass feeds the next one until their value
+        # settles in ICMS = rate * price * (1 + rtc_rate) / (1 + rate * rtc_rate)
+        company = kwargs.get("company") or self.env.company
+        currency = kwargs.get("currency") or company.currency_id
+        rtc_value = 0.00
+        for _pass in range(ICMS_BASE_RTC_MAX_PASSES):
+            result_amounts = self._compute_taxes_pass(
+                icms_rtc_value=rtc_value, **kwargs
+            )
+            previous_rtc_value = rtc_value
+            rtc_value = currency.round(
+                sum(
+                    result_amounts["taxes"][tax_domain].get("tax_value", 0.00)
+                    for tax_domain in rtc_domains
+                )
+            )
+            if not currency.compare_amounts(rtc_value, previous_rtc_value):
+                break
+        return result_amounts
+
+    def _compute_taxes_pass(self, **kwargs):
         result_amounts = {
             "amount_included": 0.00,
             "amount_not_included": 0.00,

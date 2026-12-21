@@ -338,6 +338,51 @@ class TestFiscalTax(TransactionCase):
         self.assertEqual(taxes["cbs"]["base"], 200.0)
         self.assertEqual(taxes["cbs"]["tax_value"], 0.72)
 
+    def _compute_icms_base_rtc(self, ibs_cbs_in_base=False, is_tax=None):
+        """ICMS 7%, IBS 0,1% and CBS 0,9% on goods of 34,58, returned as
+        (base, value) by tax domain."""
+        kwargs = self._create_compute_taxes_kwargs()
+        kwargs["ind_final"] = FINAL_CUSTOMER_NO
+        ibs_cbs = self.env.ref("l10n_br_fiscal.tax_ibs_0_1") + self.env.ref(
+            "l10n_br_fiscal.tax_cbs_0_9"
+        )
+        ibs_cbs.tax_group_id.add_to_icms_base = ibs_cbs_in_base
+        fiscal_taxes = self.env.ref("l10n_br_fiscal.tax_icms_7") + ibs_cbs
+        if is_tax:
+            fiscal_taxes += is_tax
+        taxes = fiscal_taxes.compute_taxes(**kwargs)["taxes"]
+        # currency.round() may return 32.160000000000004 for 32.16
+        return {
+            tax_domain: (round(tax["base"], 2), round(tax["tax_value"], 2))
+            for tax_domain, tax in taxes.items()
+        }
+
+    def test_icms_base_without_ibs_cbs(self):
+        """By default the groups of the IBS and the CBS stay out of the ICMS
+        base."""
+        taxes = self._compute_icms_base_rtc()
+        self.assertEqual(taxes["icms"], (34.58, 2.42))
+        self.assertEqual(taxes["ibs"], (32.16, 0.03))
+        self.assertEqual(taxes["cbs"], (32.16, 0.29))
+
+    def test_icms_base_with_ibs_cbs(self):
+        """Set in their groups, the IBS and the CBS are in the ICMS base and
+        the ICMS stays out of theirs."""
+        taxes = self._compute_icms_base_rtc(ibs_cbs_in_base=True)
+        self.assertEqual(taxes["icms"], (34.90, 2.44))
+        self.assertEqual(taxes["ibs"], (32.14, 0.03))
+        self.assertEqual(taxes["cbs"], (32.14, 0.29))
+
+    def test_icms_base_with_is(self):
+        """The group of the IS comes set to add it to the ICMS base."""
+        is_tax = self.env.ref("l10n_br_fiscal.tax_is_0").copy(
+            {"name": "IS 10%", "percent_amount": 10.0}
+        )
+        taxes = self._compute_icms_base_rtc(is_tax=is_tax)
+        self.assertEqual(taxes["icms"], (37.77, 2.64))
+        self.assertEqual(taxes["is"], (31.94, 3.19))
+        self.assertEqual(taxes["ibs"], (31.94, 0.03))
+
     def test_copy(self):
         """The name is unique, so the copy must get one of its own."""
         tax = self.env.ref("l10n_br_fiscal.tax_cbs_0_9")
