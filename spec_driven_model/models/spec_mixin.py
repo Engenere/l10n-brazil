@@ -439,9 +439,53 @@ class SpecMixin(models.AbstractModel):
         return "base.group_user" if suffix == "user" else "base.group_system"
 
     @classmethod
+    def _spec_auto_access_user_perms(cls):
+        """
+        Read, write, create and unlink permissions ("1" or "0") of the access
+        filled for the user group of the remaining spec models. Read-only by
+        default; a schema mixin can open more, e.g. create for the models built
+        when a document is imported, by setting the class attribute
+        _spec_user_access_perms.
+        """
+        return getattr(cls, "_spec_user_access_perms", ("1", "0", "0", "0"))
+
+    @classmethod
+    def _spec_auto_access_outdated(cls, env, access_name, group, perms):
+        """
+        Whether the schema declares its user access policy and the user access
+        filled by an earlier run (xmlid __import__.<access_name>, whatever its
+        name now) has another group than group or other permissions than
+        perms. The xmlid held by any other record than an access of this model
+        is ignored. The auto access of a schema without a policy is never
+        filled again, so that a change made by hand is kept.
+        """
+        if not hasattr(cls, "_spec_user_access_perms"):
+            return False
+        auto_access = env.ref(f"__import__.{access_name}", raise_if_not_found=False)
+        if (
+            not auto_access
+            or auto_access._name != "ir.model.access"
+            or auto_access.model_id.model != cls._name
+        ):
+            return False
+        current = tuple(
+            "1" if auto_access[name] else "0"
+            for name in ("perm_read", "perm_write", "perm_create", "perm_unlink")
+        )
+        return auto_access.group_id != env.ref(
+            group, raise_if_not_found=False
+        ) or current != tuple(perms)
+
+    @classmethod
     def _auto_fill_access_data(cls, env, module_name: str, access_data: list):
         """
         Fill access_data with a default user and a default manager access.
+
+        The user access follows _spec_auto_access_user_perms. When the schema
+        declares _spec_user_access_perms, a user access filled by an earlier
+        run (xmlid __import__.access_<model>_user) with another group or other
+        permissions is filled again, so the load updates it; an access declared
+        by a module is never touched.
         """
 
         user_group = cls._spec_access_group(env, module_name, "user")
@@ -453,11 +497,15 @@ class SpecMixin(models.AbstractModel):
             model_id = f"{module_name}_spec.model_{underline_name}"
         model = env["ir.model"]._get(cls._name)
         user_access_name = f"access_{underline_name}_user"
-        if not env["ir.model.access"].search(
+        user_perms = cls._spec_auto_access_user_perms()
+        user_access = env["ir.model.access"].search(
             [
                 ("name", "in", [underline_name, user_access_name]),
                 ("model_id", "=", model.id),
             ]
+        )
+        if not user_access or cls._spec_auto_access_outdated(
+            env, user_access_name, user_group, user_perms
         ):
             access_data.append(
                 [
@@ -465,10 +513,7 @@ class SpecMixin(models.AbstractModel):
                     user_access_name,
                     model_id,
                     user_group,
-                    "1",
-                    "0",
-                    "0",
-                    "0",
+                    *user_perms,
                 ]
             )
         manager_access_name = f"access_{underline_name}_manager"

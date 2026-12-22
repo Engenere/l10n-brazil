@@ -4,8 +4,8 @@ import re
 from unittest.mock import MagicMock, patch
 
 from odoo import Command
-from odoo.exceptions import UserError
-from odoo.tests import TransactionCase, tagged
+from odoo.exceptions import AccessError, UserError
+from odoo.tests import TransactionCase, new_test_user, tagged
 from odoo.tools import mute_logger
 
 from odoo.addons import l10n_br_nfe
@@ -413,3 +413,114 @@ class NFeImportWizardTest(TransactionCase):
         line.cfop_xml = "6101"
         line._compute_cfop_warning()
         self.assertFalse(line.cfop_warning)
+
+    def test_nfe_user_imports_xml_with_remaining_nfe_records(self):
+        """An NFe user imports an XML whose transport, payment and referenced
+        document groups create records of the remaining NF-e models."""
+        referenced_key = "35200159594315000157550010000000022062777169"
+        xml = self.xml_1
+        for old, new in (
+            (
+                rb"</verProc>",
+                b"</verProc><NFref><refNFe>%s</refNFe></NFref>"
+                % referenced_key.encode(),
+            ),
+            (
+                rb"<modFrete>9</modFrete>",
+                b"<modFrete>0</modFrete><veicTransp><placa>TST1A23</placa>"
+                b"<UF>SP</UF></veicTransp><vol><qVol>2</qVol><esp>CAIXA</esp>"
+                b"<lacres><nLacre>TEST-SEAL-901</nLacre></lacres></vol>",
+            ),
+            (
+                rb"<tPag>01</tPag>\s*<vPag>14\.00</vPag>",
+                b"<tPag>03</tPag><vPag>14.00</vPag>"
+                b"<card><tpIntegra>2</tpIntegra></card>",
+            ),
+        ):
+            xml, count = re.subn(old, new, xml)
+            self.assertEqual(count, 1)
+        company = self.env.ref("base.main_company")
+        user = new_test_user(
+            self.env,
+            login="nfe-import-user",
+            groups="base.group_user,l10n_br_fiscal.group_user,"
+            "l10n_br_nfe.group_user",
+            company_id=company.id,
+            company_ids=[Command.set(company.ids)],
+        )
+        # the issuer and the product already exist, so the import only
+        # depends on the access to the NF-e sub-records
+        issuer = self.env["res.partner"].search(
+            [("cnpj_cpf_stripped", "=", "81583054000129")], limit=1
+        )
+        product = self.env["product.product"].search(
+            [("default_code", "=", "E-COM11")], limit=1
+        )
+        self.assertTrue(issuer)
+        self.assertTrue(product)
+
+        sub_models = ("nfe.40.tveiculo", "nfe.40.vol", "nfe.40.lacres", "nfe.40.card")
+        before = {model: self.env[model].search([]) for model in sub_models}
+        wizard = (
+            self.env["l10n_br_fiscal.document.import.wizard"]
+            .with_user(user)
+            .with_context(tracking_disable=True)
+            .create({"company_id": company.id, "file": base64.b64encode(xml)})
+        )
+        wizard._onchange_file()
+        wizard._import_edoc()
+
+        document = wizard.document_id.sudo()
+        created = {
+            model: self.env[model].search([]) - before[model] for model in sub_models
+        }
+        self.assertEqual(
+            document.document_key, "35200181583054000129550010000000052062777166"
+        )
+        self.assertEqual(document.partner_id, issuer)
+        self.assertEqual(document.fiscal_line_ids.product_id, product)
+        # one new record of each remaining NF-e model, linked to the document
+        self.assertEqual([len(records) for records in created.values()], [1, 1, 1, 1])
+        vehicle, volume, seal, card = created.values()
+        self.assertEqual(document.nfe40_veicTransp, vehicle)
+        self.assertEqual(vehicle.nfe40_placa, "TST1A23")
+        self.assertEqual(document.nfe40_vol, volume)
+        self.assertEqual(volume.nfe40_esp, "CAIXA")
+        self.assertEqual(volume.nfe40_lacres, seal)
+        self.assertEqual(seal.nfe40_nLacre, "TEST-SEAL-901")
+        self.assertEqual(document.nfe40_detPag.nfe40_card, card)
+        self.assertEqual(card.nfe40_tpIntegra, "2")
+        self.assertEqual(document.nfe40_NFref.nfe40_refNFe, referenced_key)
+        # the key is stored on the reference, not only computed from the XML
+        document.nfe40_NFref.invalidate_recordset()
+        self.assertEqual(document.nfe40_NFref.document_key, referenced_key)
+        # the NFe user creates the sub-records, but never writes or unlinks them
+        with self.assertRaises(AccessError):
+            seal.with_user(user).write({"nfe40_nLacre": "CHANGED"})
+        with self.assertRaises(AccessError):
+            seal.with_user(user).unlink()
+
+    def test_nfe_user_access_policy_survives_module_update(self):
+        access = self.env.ref("__import__.access_nfe_40_tveiculo_user")
+        self.assertEqual(
+            (access.perm_read, access.perm_write, access.perm_create),
+            (True, False, True),
+        )
+        # the rule as it was before the NF-e access policy
+        access.perm_create = False
+        # what a module update does: the remaining NF-e models are reflected
+        # again (in a post_install test the reflection is called directly)
+        loaded = self.env.registry._nfe_register_hook_loaded
+        self.env["spec.mixin.nfe"]._reflect_remaining_schema_models(
+            loaded["built"], loaded["remaining"], loaded["module"]
+        )
+        self.assertEqual(self.env.ref("__import__.access_nfe_40_tveiculo_user"), access)
+        self.assertEqual(
+            (
+                access.perm_read,
+                access.perm_write,
+                access.perm_create,
+                access.perm_unlink,
+            ),
+            (True, False, True, False),
+        )
