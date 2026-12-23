@@ -13,6 +13,7 @@ _logger = logging.getLogger(__name__)
 _MONETARY_FIELDS = [
     "amount_tax_included",
     "amount_tax_not_included",
+    "amount_rtc_not_included",
     "amount_tax_withholding",
     "estimate_tax",
     # ISSQN
@@ -165,11 +166,11 @@ _MANY2ONE_FIELDS = [
     "issqn_tax_id",
     "issqn_wh_tax_id",
     "icms_tax_id",
-    "icms_cst_id",
     "icmsst_tax_id",
     "icmsfcp_tax_id",
     "icmsfcpst_tax_id",
     "icmssn_tax_id",
+    "icmssn_range_id",
     "ipi_tax_id",
     "ipi_cst_id",
     "cbs_tax_id",

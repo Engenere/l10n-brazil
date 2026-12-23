@@ -6,6 +6,7 @@ import logging
 from odoo import api, fields, models
 
 from odoo.addons.l10n_br_fiscal.constants.fiscal import (
+    FISCAL_TAX_ID_FIELDS,
     TAX_BASE_TYPE_PERCENT,
 )
 from odoo.addons.l10n_br_fiscal.constants.icms import (
@@ -23,6 +24,7 @@ class FiscalDocumentLineMixin(models.AbstractModel):
         string="Tax Computation Data",
         compute="_compute_tax_data",
         store=True,
+        precompute=True,
         readonly=False,
     )
 
@@ -48,14 +50,18 @@ class FiscalDocumentLineMixin(models.AbstractModel):
         "cest_id",
         "fiscal_operation_line_id",
         "cfop_id",
-        "icmssn_range_id",
         "icms_origin",
         "ind_final",
         "icms_relief_id",
+        "tax_classification_id",
     )
     def _compute_tax_data(self):
         null_mask = None
-        for line in self.filtered(lambda line: not line._is_imported()):
+        for line in self:
+            if line._is_imported():
+                # the taxes come from the imported file, not from the tax engine
+                line.tax_data = False
+                continue
             if null_mask is None:
                 null_mask = self._build_null_mask_dict()
             to_update = null_mask.copy()
@@ -97,10 +103,10 @@ class FiscalDocumentLineMixin(models.AbstractModel):
                     cest=line.cest_id,
                     operation_line=line.fiscal_operation_line_id,
                     cfop=line.cfop_id,
-                    icmssn_range=line.icmssn_range_id,
                     icms_origin=line.icms_origin,
                     ind_final=line.ind_final,
                     icms_relief_id=line.icms_relief_id,
+                    reference_date=line._get_fiscal_reference_date(),
                 )
                 to_update.update(line._prepare_tax_fields(compute_result))
             else:
@@ -110,6 +116,9 @@ class FiscalDocumentLineMixin(models.AbstractModel):
                     "amount_tax_included": compute_result.get("amount_included", 0.0),
                     "amount_tax_not_included": compute_result.get(
                         "amount_not_included", 0.0
+                    ),
+                    "amount_rtc_not_included": compute_result.get(
+                        "amount_rtc_not_included", 0.0
                     ),
                     "amount_tax_withholding": compute_result.get(
                         "amount_withholding", 0.0
@@ -126,37 +135,20 @@ class FiscalDocumentLineMixin(models.AbstractModel):
 
     @api.depends("tax_data")
     def _compute_from_tax_data(self):
+        tax_groups = None
         for line in self:
+            if line._is_imported():
+                if tax_groups is None:
+                    tax_groups = line._tax_groups_by_domain()
+                line._update_imported_tax_amounts(tax_groups)
+                continue
             data = line.tax_data or {}
             for fname in self._tax_data_field_names:
                 line[fname] = data.get(fname, False)
 
     @api.model
-    def inject_fiscal_fields(self, doc, view_ref=None, xpath_mappings=None):
-        """Override to include '_compute_from_tax_data' in the set of
-        computed fields that should be injected into views.
-
-        The original method only checks for '_compute_tax_fields', but after
-        our rewiring those fields have compute='_compute_from_tax_data'.
-        We temporarily set them back so super() finds them, then restore.
-        """
-        mixin_fields = self.env["l10n_br_fiscal.document.line.mixin"]._fields
-        patched = []
-        for fname, field_obj in mixin_fields.items():
-            if getattr(field_obj, "compute", None) == "_compute_from_tax_data":
-                field_obj.compute = "_compute_tax_fields"
-                patched.append((fname, field_obj))
-        try:
-            kwargs = {}
-            if view_ref is not None:
-                kwargs["view_ref"] = view_ref
-            if xpath_mappings is not None:
-                kwargs["xpath_mappings"] = xpath_mappings
-            result = super().inject_fiscal_fields(doc, **kwargs)
-        finally:
-            for _fname, field_obj in patched:
-                field_obj.compute = "_compute_from_tax_data"
-        return result
+    def _fiscal_view_compute_methods(self):
+        return super()._fiscal_view_compute_methods() + ["_compute_from_tax_data"]
 
     @api.model
     def _build_null_mask_dict(self) -> dict:
@@ -168,10 +160,6 @@ class FiscalDocumentLineMixin(models.AbstractModel):
             ]._fields.items()
             if field_obj.compute == "_compute_from_tax_data"
         }
-        from odoo.addons.l10n_br_fiscal.constants.fiscal import (
-            FISCAL_TAX_ID_FIELDS,
-        )
-
         for fiscal_tax_field in FISCAL_TAX_ID_FIELDS:
             mask_dict[fiscal_tax_field] = False
         return mask_dict
@@ -185,7 +173,6 @@ class FiscalDocumentLineMixin(models.AbstractModel):
             if getattr(field_obj, "compute", None) == "_compute_tax_fields":
                 field_obj.compute = "_compute_from_tax_data"
                 field_obj.depends = ("tax_data",)
-                field_obj.precompute = False
                 target_fields.append(fname)
                 rewired += 1
             elif getattr(field_obj, "compute", None) == "_compute_from_tax_data":
