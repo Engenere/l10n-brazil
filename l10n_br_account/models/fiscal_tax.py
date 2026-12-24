@@ -8,7 +8,8 @@ class FiscalTax(models.Model):
     _inherit = "l10n_br_fiscal.tax"
 
     def account_taxes(self, user_type="sale", fiscal_operation=False, company=False):
-        account_taxes = self.env["account.tax"]
+        if not self:
+            return self.env["account.tax"]
         # `deductible_taxes` is company dependent, so reading it off the record
         # as it comes answers for whatever company sits in the environment, not
         # for the one the caller asked about. Every caller passes the company of
@@ -17,25 +18,26 @@ class FiscalTax(models.Model):
         # which company the user happens to have selected.
         if fiscal_operation and company:
             fiscal_operation = fiscal_operation.with_company(company)
-        for fiscal_tax in self:
-            taxes = fiscal_tax._account_taxes(company)
-            # Atualiza os impostos contábeis relacionados aos impostos fiscais
-            account_taxes |= taxes.filtered(
-                lambda t: t.type_tax_use == user_type and t.active and not t.deductible
-            )
-            # Caso a operação fiscal esteja definida para usar o impostos
-            # dedutíveis os impostos contáveis dedutíveis são adicionados na linha
-            # da movimentação/fatura
-            if fiscal_operation and fiscal_operation.deductible_taxes:
-                account_taxes |= taxes.filtered(
-                    lambda t: t.type_tax_use == user_type and t.active and t.deductible
-                )
-
-        return account_taxes
+        # Caso a operação fiscal esteja definida para usar o impostos
+        # dedutíveis os impostos contáveis dedutíveis são adicionados na linha
+        # da movimentação/fatura
+        with_deductible = bool(fiscal_operation and fiscal_operation.deductible_taxes)
+        # Atualiza os impostos contábeis relacionados aos impostos fiscais
+        return self._account_taxes(company).filtered(
+            lambda tax: tax.type_tax_use == user_type
+            and tax.active
+            and (with_deductible or not tax.deductible)
+        )
 
     def _account_taxes(self, company=False):
-        self.ensure_one()
-        account_tax_group = self.tax_group_id.account_tax_group()
+        """Account taxes of the account tax group of each fiscal tax, the first
+        one when a fiscal tax group has several, searched once for all taxes."""
+        account_tax_groups = self.env["account.tax.group"]
+        for group in account_tax_groups.search(
+            [("fiscal_tax_group_id", "in", self.tax_group_id.ids)]
+        ):
+            if group.fiscal_tax_group_id not in account_tax_groups.fiscal_tax_group_id:
+                account_tax_groups |= group
         if not company:
             company = self.env.company
             if self.env.context.get("default_company_id") or self.env.context.get(
@@ -47,7 +49,7 @@ class FiscalTax(models.Model):
                 )
         return self.env["account.tax"].search(
             [
-                ("tax_group_id", "=", account_tax_group.id),
+                ("tax_group_id", "in", account_tax_groups.ids),
                 ("active", "=", True),
                 ("company_id", "=", company.id),
             ]
