@@ -36,13 +36,12 @@ class FiscalDocumentLine(models.Model):
     )
 
     # -------------------------------------------------------------------------
-    # PROXY FIELDS FOR _inherits SHADOWED NAMES
+    # PROXY FIELDS FOR THE NAMES SHARED WITH THE INVOICE LINE
     # -------------------------------------------------------------------------
-    # When using _inherits (delegation), fields with identical names on both the
-    # child and delegated model may not synchronize correctly. To avoid ORM sync
-    # issues, we define proxy_* fields related to the delegated document fields.
-    # Then the child "original" fields point to the proxies, ensuring consistency
-    # and editability.
+    # The invoice line and its fiscal item both have a company, a product, a
+    # name, a quantity and a unit price. The invoice line writes its values in
+    # the proxy_* fields of the item, and the fields of the item with the shared
+    # names read them from there.
 
     proxy_company_id = fields.Many2one(
         related="document_id.company_id",
@@ -76,7 +75,7 @@ class FiscalDocumentLine(models.Model):
     )
 
     # -------------------------------------------------------------------------
-    # SHADOWED FIELDS SYNC
+    # SHARED NAMES SYNC
     # -------------------------------------------------------------------------
 
     company_id = fields.Many2one(
@@ -210,43 +209,6 @@ class FiscalDocumentLine(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        """
-        Override the create method to ensure it filters out account.move.line records
-        that lack a valid document_id or fiscal_operation_line_id. Prevent the
-        creation  of fiscal document lines without these mandatory fields to avoid
-        system crashes due to invalid records. If the conditions are not met, return an
-        empty list instead of creating any records. This supports the creation of
-        account.move.line records with NULL values for fiscal_document_line_id where
-        necessary.
-        """
         for vals in vals_list:
             self._sync_shadow_fields(vals)
-
-        if self._context.get("create_from_account"):
-            # Filter out the dictionaries that do not meet the conditions
-            filtered_vals_list = [
-                vals
-                for vals in vals_list
-                if vals.get("document_id")
-                and (
-                    vals.get("fiscal_operation_id")
-                    or vals.get("fiscal_operation_line_id")
-                )
-            ]
-            # Stop execution and return empty if no dictionary meets the conditions
-            if not filtered_vals_list:
-                return []
-            # Assign the filtered list back to the original list for further processing
-            vals_list = filtered_vals_list
-
         return super().create(vals_list)
-
-    def _update_cache(self, values, validate=True):
-        """
-        Overriden to avoid raising error with ensure_one() in super()
-        when called from some account.move.line onchange
-        as we allow empty fiscal document line in account.move.line.
-        """
-        if len(self) == 0:
-            return
-        return super()._update_cache(values, validate)

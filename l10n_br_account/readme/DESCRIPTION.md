@@ -4,18 +4,20 @@ O módulo `l10n_br_account` integra o motor fiscal brasileiro (`l10n_br_fiscal`)
 
 O módulo atende desde a automação na emissão de notas para empresas do Simples Nacional até os cenários contábeis mais exigentes do regime normal (Lucro Real/Presumido).
 
-# Arquitetura e Integração: Decorator Pattern (`_inherits`)
+# Arquitetura e Integração: Decorator Pattern
 
-A arquitetura do módulo se baseia no mecanismo de herança por composição `_inherits` do Odoo para criar uma composição dinâmica entre os modelos fiscais e contábeis:
+A arquitetura do módulo compõe os modelos fiscais e contábeis sem repetir os campos fiscais nas tabelas contábeis:
 
-*   **account.move** herda de **l10n_br_fiscal.document**
-*   **account.move.line** herda de **l10n_br_fiscal.document.line**
+*   **account.move** herda de **l10n_br_fiscal.document** pelo mecanismo de herança por composição `_inherits` do Odoo.
+*   **account.move.line** aponta para **l10n_br_fiscal.document.line** pelo campo `fiscal_document_line_id` e mostra os campos fiscais do item como campos `related`, declarados em `models/account_move_line_fiscal.py`. Só a linha de produto de uma fatura com documento fiscal tem item fiscal.
+
+Os campos fiscais da linha não são colunas de `account.move.line`: os lançamentos podem ser filtrados por eles, mas não agrupados nem ordenados. Um campo novo do `l10n_br_fiscal.document.line.mixin` precisa ser declarado também em `models/account_move_line_fiscal.py`.
 
 Esta abordagem, análoga ao *Decorator Pattern*, oferece as seguintes vantagens:
 
 1.  **Gerenciamento Unificado**: Permite controlar o Documento Fiscal diretamente pela interface da Fatura do Odoo. Campos fiscais (CFOP, NCM, valores de impostos) são acessados e computados de forma transparente, como se fossem nativos do `account.move.line`.
 
-2.  **Baixíssima Redundância de Dados**: A herança por composição evita a duplicação de centenas de campos fiscais nas tabelas contábeis. A "fonte da verdade" fiscal é sempre o registro em `l10n_br_fiscal.document`, garantindo um banco de dados normalizado e consistente.
+2.  **Baixíssima Redundância de Dados**: A composição evita a duplicação de centenas de campos fiscais nas tabelas contábeis. A "fonte da verdade" fiscal é sempre o registro em `l10n_br_fiscal.document`, garantindo um banco de dados normalizado e consistente.
 
 3.  **Modularidade e Manutenção**: A lógica fiscal complexa permanece encapsulada no `l10n_br_fiscal`. Para assegurar a reatividade dos campos computados na interface da fatura, o módulo utiliza um *mixin* especializado (`l10n_br_account.decorator.mixin`) que gerencia a herança de métodos e campos dinâmicos.
 

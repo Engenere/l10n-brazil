@@ -7,6 +7,7 @@ from contextlib import contextmanager
 
 from odoo import Command, _, api, fields, models
 from odoo.exceptions import UserError
+from odoo.osv import expression
 from odoo.tools import float_compare, frozendict
 
 from odoo.addons.l10n_br_fiscal.constants.fiscal import (
@@ -23,13 +24,7 @@ _TAX_RECOMPUTE_LOG_FIELDS = sorted(
 
 class AccountMoveLine(models.Model):
     _name = "account.move.line"
-    _fiscal_decorator_model = "l10n_br_fiscal.document.line"
-    _inherit = [
-        _name,
-        "l10n_br_account.decorator.mixin",
-        "l10n_br_fiscal.report.filter.mixin",
-    ]
-    _inherits = {_fiscal_decorator_model: "fiscal_document_line_id"}
+    _inherit = [_name, "l10n_br_fiscal.report.filter.mixin"]
 
     fiscal_document_line_id = fields.Many2one(
         comodel_name="l10n_br_fiscal.document.line",
@@ -93,21 +88,20 @@ class AccountMoveLine(models.Model):
             f"|| '-' || {item}, '-')"
         )
 
-    # -------------------------------------------------------------------------
-    # SHADOWED FIELDS SYNC
-    # These fields have the same name in account.move.line
-    # and l10n_br_fiscal.document.line. So they wouldn't get updated
-    # by the _inherits system. An alternative would be changing their name
-    # in l10n_br_fiscal but that would make the code unreadable and fiscal mixin
-    # methods would fail to do what we expect from them in the Odoo objects.
-    # -------------------------------------------------------------------------
-
+    # Values also editable in the invoice line form.
     name = fields.Char(inverse="_inverse_name")
     quantity = fields.Float(inverse="_inverse_quantity")
     price_unit = fields.Float(inverse="_inverse_price_unit")
     product_uom_id = fields.Many2one(inverse="_inverse_product_uom_id")
 
-    # _inherits brings the fields of the fiscal line, not its methods
+    # field of the line -> field of the fiscal item that keeps the same value
+    _FISCAL_ITEM_MIRRORS = {
+        "name": "proxy_name",
+        "quantity": "proxy_quantity",
+        "price_unit": "proxy_price_unit",
+        "product_uom_id": "uom_id",
+    }
+
     def _get_report_product_code(self):
         self.ensure_one()
         line = self.fiscal_document_line_id
@@ -118,33 +112,121 @@ class AccountMoveLine(models.Model):
         line = self.fiscal_document_line_id
         return line._get_report_fiscal_details() if line else ""
 
+    def onchange(self, values, field_name, field_onchange):
+        """Edit the fiscal item of the line as an unsaved copy.
+
+        The form shows the fiscal item through related fields and the fiscal
+        engine recomputes it while the user types. The item it works on is
+        built here from the values of the form, as the ORM does for the parent
+        of an ``_inherits``, so that nothing reaches the saved item before the
+        line is saved, an imported item included.
+        """
+        if not (
+            values.get("fiscal_operation_id")
+            or values.get("fiscal_document_line_id")
+            or self.env.context.get("default_fiscal_operation_id")
+        ):
+            return super().onchange(values, field_name, field_onchange)
+        changed = [field_name] if isinstance(field_name, str) else field_name or []
+        shown = [name for name in field_onchange if self._is_fiscal_line_field(name)]
+        item_vals = {}
+        if not changed:
+            # first call: the ORM only adds the defaults (company, operation...)
+            # once the record is built, too late for the item; and the defaults
+            # of the fiscal item itself are no longer inherited by the line
+            missing = [name for name in shown if name not in values]
+            defaults = self.default_get(missing)
+            defaults.update(
+                self.env["l10n_br_fiscal.document.line"].default_get(
+                    [name for name in missing if name not in defaults]
+                )
+            )
+            values = dict(values, **defaults)
+            item_vals = {name: values[name] for name in shown if name in values}
+            to_apply = list(item_vals)
+        else:
+            # the item starts with the other values of the form; the changed
+            # ones are applied later, to recompute what depends on them
+            to_apply = [name for name in changed if name in shown]
+            if "fiscal_document_line_id" not in changed:
+                item_vals = {
+                    name: values[name]
+                    for name in shown
+                    if name in values and name not in changed
+                }
+        if values.get("fiscal_document_line_id"):
+            item_vals["id"] = values["fiscal_document_line_id"]
+        lines = self.with_context(fiscal_item_values_to_apply=to_apply)
+        return super(AccountMoveLine, lines).onchange(
+            dict(values, fiscal_document_line_id=item_vals), field_name, field_onchange
+        )
+
+    def _onchange_eval(self, field_name, onchange, result):
+        # Apply to the unsaved fiscal item the values given by the form (see
+        # onchange), once, before the first onchange method runs. The ORM does
+        # it at this point for inherited fields: sooner, marking the fields of
+        # the line as modified would recompute the values given to the item.
+        to_apply = self.env.context.get("fiscal_item_values_to_apply")
+        if to_apply:
+            item = self.fiscal_document_line_id
+            if item and not item.id:
+                for name in to_apply:
+                    item[name] = self[name]
+            to_apply.clear()
+        return super()._onchange_eval(field_name, onchange, result)
+
+    def _has_onchange(self, field, other_fields):
+        """A fiscal field also triggers an onchange when shown fiscal fields
+        depend on it in the fiscal item, as it did when it was inherited."""
+        if super()._has_onchange(field, other_fields):
+            return True
+        if not self._is_fiscal_line_field(field.name):
+            return False
+        return any(
+            dependent in other_fields
+            for dependent in self.pool.get_dependent_fields(field.related_field)
+        )
+
+    def _set_fiscal_input(self, name, value):
+        """Assign a fiscal field of the line, reaching its fiscal item."""
+        item = self.fiscal_document_line_id
+        if self.id:
+            # saved line: the fiscal item holds the value, and most of the time
+            # it already got it from the same create or write
+            if item and item[name] != value:
+                item[name] = value
+            return
+        self[name] = value
+        if item and not item.id:
+            item[name] = value
+
     @api.onchange("product_id")
     def _inverse_product_id(self):
         for line in self:
             # we use proxy_product_id to avoid triggering _compute_product_fiscal_fields
             # which would erase custom values such as custom ncm_id
-            line.proxy_product_id = line.product_id
+            line._set_fiscal_input("proxy_product_id", line.product_id)
         return super()._inverse_product_id()
 
     @api.onchange("name")
     def _inverse_name(self):
         for line in self:
-            line.proxy_name = line.name
+            line._set_fiscal_input("proxy_name", line.name)
 
     @api.onchange("quantity")
     def _inverse_quantity(self):
         for line in self:
-            line.proxy_quantity = line.quantity
+            line._set_fiscal_input("proxy_quantity", line.quantity)
 
     @api.onchange("price_unit")
     def _inverse_price_unit(self):
         for line in self:
-            line.proxy_price_unit = line.price_unit
+            line._set_fiscal_input("proxy_price_unit", line.price_unit)
 
     @api.onchange("product_uom_id")
     def _inverse_product_uom_id(self):
         for line in self:
-            line.uom_id = line.product_uom_id
+            line._set_fiscal_input("uom_id", line.product_uom_id)
 
     @api.depends(
         "quantity",
@@ -181,73 +263,126 @@ class AccountMoveLine(models.Model):
         return True
 
     @api.model
-    def _sync_proxy_fields_vals(self, vals):
-        if "proxy_quantity" not in vals and "quantity" in vals:
-            vals["proxy_quantity"] = vals["quantity"]
-        if "proxy_price_unit" not in vals and "price_unit" in vals:
-            vals["proxy_price_unit"] = vals["price_unit"]
-        if "proxy_name" not in vals and "name" in vals:
-            vals["proxy_name"] = vals["name"]
-        if "proxy_product_id" not in vals and "product_id" in vals:
-            vals["proxy_product_id"] = vals["product_id"]
+    def _is_fiscal_line_field(self, name):
+        field = self._fields.get(name)
+        return field and field.related == f"fiscal_document_line_id.{name}"
 
-    def write(self, values):
-        self._sync_proxy_fields_vals(values)
-        res = super().write(values)
-        return res
+    def _where_calc(self, domain, active_test=True):
+        return super()._where_calc(self._fiscal_item_domain(domain), active_test)
+
+    @api.model
+    def _fiscal_item_domain(self, domain):
+        """Make a line without fiscal item match what an empty fiscal field
+        matches, as it did when the fiscal fields were inherited.
+
+        Searching a related field only reaches the lines that have a fiscal
+        item: ``("fiscal_operation_id", "=", False)`` would leave out the lines
+        of an invoice without fiscal document.
+        """
+
+        def is_fiscal_leaf(leaf):
+            return (
+                not isinstance(leaf, str)
+                and isinstance(leaf[0], str)
+                and self._is_fiscal_line_field(leaf[0])
+            )
+
+        if not any(is_fiscal_leaf(leaf) for leaf in domain):
+            return domain
+        result = []
+        for leaf in expression.distribute_not(expression.normalize_domain(domain)):
+            if is_fiscal_leaf(leaf) and self._fiscal_leaf_matches_empty(*leaf):
+                result += ["|", ("fiscal_document_line_id", "=", False)]
+            result.append(leaf)
+        return result
+
+    @api.model
+    def _fiscal_leaf_matches_empty(self, name, operator, value):
+        if self._fields[name].type in ("one2many", "many2many"):
+            return False
+        if operator == "=":
+            return value is False or value is None
+        if operator in ("in", "not in") and not isinstance(value, bool):
+            has_empty = any(item is False or item is None for item in value)
+            return has_empty if operator == "in" else not has_empty
+        return bool(value) and operator in expression.NEGATIVE_TERM_OPERATORS
+
+    @api.model
+    def _prepare_fiscal_line_vals(self, values):
+        """Split the fiscal payload without moving local accounting fields."""
+        fiscal = {
+            name: values.pop(name)
+            for name in list(values)
+            if self._is_fiscal_line_field(name)
+        }
+        for name in ("product_id", "name", "quantity", "price_unit"):
+            if name in values:
+                fiscal.setdefault("proxy_" + name, values[name])
+        if "product_uom_id" in values:
+            fiscal.setdefault("uom_id", values["product_uom_id"])
+        return fiscal
 
     @api.model_create_multi
     def create(self, vals_list):
-        for values in vals_list:
-            self._sync_proxy_fields_vals(values)
-            if values.get("fiscal_document_line_id"):
-                continue
-
-            move_id = self.env["account.move"].browse(values["move_id"])
-            fiscal_doc_id = move_id.fiscal_document_id.id
-            if not fiscal_doc_id:
-                continue
-            values["document_id"] = fiscal_doc_id  # pass through the _inherits system
-        # This reordering bellow is crucial to ensure accurate linkage between
-        # account.move.line (aml) and the fiscal document line. In the fiscal create a
-        # fiscal document line, leaving only those that should be created. Proper
-        # ordering is essential as mismatches between the order of amls and the
-        # manipulated vals_list of fiscal documents can lead to incorrect linkages.
-        # For example, if vals_list[0] in amls does not match vals_list[0] in the
-        # fiscal document (which is a manipulated vals_list), it results in erroneous
-        # associations.
-
-        # Add index to each dictionary in vals_list
-        indexed_vals_list = [(idx, val) for idx, val in enumerate(vals_list)]
-
-        # Reorder vals_list so lines with fiscal_operation_line_id will
-        # be created first
-        sorted_indexed_vals_list = sorted(
-            indexed_vals_list,
-            key=lambda x: not x[1].get("fiscal_operation_line_id"),
+        vals_list = [dict(vals) for vals in vals_list]
+        moves = self.env["account.move"].browse(
+            {vals["move_id"] for vals in vals_list if vals.get("move_id")}
         )
-        original_indexes = [idx for idx, _ in sorted_indexed_vals_list]
-        vals_list = [val for _, val in sorted_indexed_vals_list]
-
-        # Create the records
-        result = super().create(vals_list)
-
-        # Initialize the inverted index list with the same length as the original list
-        inverted_index = [0] * len(original_indexes)
-
-        # Iterate over the original_indexes list and fill the inverted_index list
-        #  accordingly
-        for i, val in enumerate(original_indexes):
-            inverted_index[val] = i
-
-        # Re-order the result according to the initial vals_list order
-        sorted_result = self.env["account.move.line"]
-        for idx in inverted_index:
-            sorted_result |= result[idx]
-
+        documents = {move.id: move.fiscal_document_id.id for move in moves}
+        Fiscal = self.env["l10n_br_fiscal.document.line"]
+        pending = []
+        for vals in vals_list:
+            fiscal = self._prepare_fiscal_line_vals(vals)
+            if vals.get("fiscal_document_line_id"):
+                if fiscal:
+                    Fiscal.browse(vals["fiscal_document_line_id"]).write(fiscal)
+                continue
+            document = documents.get(vals.get("move_id"))
+            if (
+                document
+                and vals.get("display_type", "product") == "product"
+                and (
+                    fiscal.get("fiscal_operation_line_id")
+                    or fiscal.get("fiscal_operation_id")
+                )
+            ):
+                fiscal["document_id"] = document
+                pending.append((vals, fiscal))
+        if pending:
+            parents = Fiscal.with_context(create_from_account=True).create(
+                [data for _, data in pending]
+            )
+            for (vals, _data), parent in zip(pending, parents, strict=True):
+                vals["fiscal_document_line_id"] = parent.id
+        lines = super().create(vals_list)
         # Must run before account.move.create syncs the invoice lines again.
-        sorted_result._mark_stale_fiscal_taxes_for_recompute()
-        return sorted_result
+        lines._mark_stale_fiscal_taxes_for_recompute()
+        return lines
+
+    def _compute_field_value(self, field):
+        """Carry to the fiscal item what the ORM computes on the line.
+
+        A new product or unit makes the ORM compute the description, the unit
+        and the price of the line by itself, and so does a line created without
+        them. Those values reach no inverse: without this the fiscal item keeps
+        the former ones and its totals no longer match the line.
+        """
+        result = super()._compute_field_value(field)
+        mirror = self._FISCAL_ITEM_MIRRORS.get(field.name)
+        if not mirror:
+            return result
+        for line in self:
+            item = line.fiscal_document_line_id
+            if not item or item._is_imported():
+                # the imported item keeps what the document says
+                continue
+            if item.id and line._origin and not line.id:
+                # saved line being edited in the invoice form: the saved item
+                # only changes when the invoice is saved
+                continue
+            if item[mirror] != line[field.name]:
+                item[mirror] = line[field.name]
+        return result
 
     def _lines_from_source_document(self):
         """Lines created from a sale or purchase order line.
@@ -628,11 +763,10 @@ class AccountMoveLine(models.Model):
 
             # Compute 'price_total'.
             if line.tax_ids:
-                # line.fiscal_tax_ids (delegated via _inherits) can still read
-                # empty here even though it was just set on creation: reading
-                # through fiscal_document_line_id avoids that stale cache and
-                # keeps the embedded-tax split (e.g. IBS/CBS) from silently
-                # computing as 0.
+                # line.fiscal_tax_ids can still read empty here even though it
+                # was just set on creation: reading through
+                # fiscal_document_line_id avoids that stale cache and keeps the
+                # embedded-tax split (e.g. IBS/CBS) from silently computing as 0.
                 taxes_res = line.tax_ids._origin.with_context().compute_all(
                     line_discount_price_unit,
                     currency=line.currency_id,
@@ -895,7 +1029,7 @@ class AccountMoveLine(models.Model):
             fiscal_taxes = line.fiscal_tax_ids.filtered(
                 lambda ft, taxes_groups=taxes_groups: ft.tax_domain not in taxes_groups
             )
-            line.fiscal_tax_ids = fiscal_taxes + taxes
+            line._set_fiscal_input("fiscal_tax_ids", fiscal_taxes + taxes)
 
     @api.depends(
         "product_id",
