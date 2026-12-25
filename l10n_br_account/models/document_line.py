@@ -36,12 +36,11 @@ class FiscalDocumentLine(models.Model):
     )
 
     # -------------------------------------------------------------------------
-    # PROXY FIELDS FOR THE NAMES SHARED WITH THE INVOICE LINE
+    # PARTNER AND COMPANY GIVEN BY THE INVOICE LINE
     # -------------------------------------------------------------------------
-    # The invoice line and its fiscal item both have a company, a product, a
-    # name, a quantity and a unit price. The invoice line writes its values in
-    # the proxy_* fields of the item, and the fields of the item with the shared
-    # names read them from there.
+    # The invoice form gives the partner and the company of a new line to its
+    # fiscal item through these fields. The product, the name, the quantity and
+    # the unit price of the item are written by the invoice line itself.
 
     proxy_company_id = fields.Many2one(
         related="document_id.company_id",
@@ -57,26 +56,6 @@ class FiscalDocumentLine(models.Model):
         string="Partner (proxy)",
         help="Technical Field.",
     )
-    proxy_product_id = fields.Many2one(
-        comodel_name="product.product",
-        string="Product (proxy)",
-    )
-    proxy_name = fields.Char(
-        string="Name (proxy)",
-        help="Technical Field.",
-    )
-    proxy_quantity = fields.Float(
-        string="Quantity (proxy)",
-        help="Technical Field.",
-    )
-    proxy_price_unit = fields.Float(
-        string="Unit Price (proxy)",
-        help="Technical mirror.",
-    )
-
-    # -------------------------------------------------------------------------
-    # SHARED NAMES SYNC
-    # -------------------------------------------------------------------------
 
     company_id = fields.Many2one(
         related="proxy_company_id",
@@ -86,33 +65,7 @@ class FiscalDocumentLine(models.Model):
         readonly=False,
         precompute=True,
     )
-    product_id = fields.Many2one(
-        related="proxy_product_id",
-        comodel_name="product.product",
-        string="Product",
-        store=True,
-        precompute=True,
-        readonly=False,
-    )
     uom_id = fields.Many2one(inverse="_inverse_uom_id")
-    name = fields.Char(
-        compute="_compute_name",
-        store=True,
-        precompute=True,
-        readonly=False,
-    )
-    quantity = fields.Float(
-        related="proxy_quantity",
-        string="Quantity",
-        store=True,
-        precompute=True,
-        readonly=False,
-    )
-
-    @api.depends("product_id", "proxy_name")
-    def _compute_name(self):
-        for line in self:
-            line.name = line.proxy_name or line.product_id.display_name or False
 
     # Do not depend on `document_id.partner_id`, the inverse is taking care of that
     @api.depends("proxy_partner_id")
@@ -120,14 +73,11 @@ class FiscalDocumentLine(models.Model):
         for line in self:
             line.partner_id = line.proxy_partner_id or line.document_id.partner_id
 
-    @api.depends("product_id", "fiscal_operation_id", "proxy_price_unit")
     def _compute_price_unit_fiscal(self):  # pylint: disable=missing-return
-        lines_from_account = self._records_from_account()
-        lines_from_fiscal = self - lines_from_account
+        # the invoice line gives the price of its fiscal item
+        lines_from_fiscal = self - self._records_from_account()
         if lines_from_fiscal:
             super(FiscalDocumentLine, lines_from_fiscal)._compute_price_unit_fiscal()
-        for line in lines_from_account:
-            line.price_unit = line.proxy_price_unit
 
     def _records_from_account(self):
         account_flag = self._context.get("create_from_account")
@@ -195,20 +145,3 @@ class FiscalDocumentLine(models.Model):
             for aml in line.account_line_ids:
                 if aml.product_uom_id != line.uom_id:
                     aml.product_uom_id = line.uom_id
-
-    @api.model
-    def _sync_shadow_fields(self, vals):
-        if "quantity" not in vals and "proxy_quantity" in vals:
-            vals["quantity"] = vals["proxy_quantity"]
-        if "price_unit" not in vals and "proxy_price_unit" in vals:
-            vals["price_unit"] = vals["proxy_price_unit"]
-        if "name" not in vals and "proxy_name" in vals:
-            vals["name"] = vals["proxy_name"]
-        if "product_id" not in vals and "proxy_product_id" in vals:
-            vals["product_id"] = vals["proxy_product_id"]
-
-    @api.model_create_multi
-    def create(self, vals_list):
-        for vals in vals_list:
-            self._sync_shadow_fields(vals)
-        return super().create(vals_list)

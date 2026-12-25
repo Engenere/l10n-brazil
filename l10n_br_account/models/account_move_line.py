@@ -96,9 +96,10 @@ class AccountMoveLine(models.Model):
 
     # field of the line -> field of the fiscal item that keeps the same value
     _FISCAL_ITEM_MIRRORS = {
-        "name": "proxy_name",
-        "quantity": "proxy_quantity",
-        "price_unit": "proxy_price_unit",
+        "product_id": "product_id",
+        "name": "name",
+        "quantity": "quantity",
+        "price_unit": "price_unit",
         "product_uom_id": "uom_id",
     }
 
@@ -129,6 +130,12 @@ class AccountMoveLine(models.Model):
             return super().onchange(values, field_name, field_onchange)
         changed = [field_name] if isinstance(field_name, str) else field_name or []
         shown = [name for name in field_onchange if self._is_fiscal_line_field(name)]
+        # what the item keeps of the line itself: field of the item -> value
+        mirrored = {
+            mirror: values[name]
+            for name, mirror in self._FISCAL_ITEM_MIRRORS.items()
+            if name in values and name not in changed
+        }
         item_vals = {}
         if not changed:
             # first call: the ORM only adds the defaults (company, operation...)
@@ -143,6 +150,7 @@ class AccountMoveLine(models.Model):
             )
             values = dict(values, **defaults)
             item_vals = {name: values[name] for name in shown if name in values}
+            item_vals = dict(mirrored, **item_vals)
             to_apply = list(item_vals)
         else:
             # the item starts with the other values of the form; the changed
@@ -154,6 +162,7 @@ class AccountMoveLine(models.Model):
                     for name in shown
                     if name in values and name not in changed
                 }
+                item_vals = dict(mirrored, **item_vals)
         if values.get("fiscal_document_line_id"):
             item_vals["id"] = values["fiscal_document_line_id"]
         lines = self.with_context(fiscal_item_values_to_apply=to_apply)
@@ -187,41 +196,56 @@ class AccountMoveLine(models.Model):
             for dependent in self.pool.get_dependent_fields(field.related_field)
         )
 
+    def _write_fiscal_item(self, name, value):
+        """Give a value to the fiscal item of the line."""
+        item = self.fiscal_document_line_id
+        if not item:
+            return
+        if self.id:
+            # saved line: most of the time the item already got the value from
+            # the same create or write
+            if item[name] != value:
+                item[name] = value
+        elif not item.id:
+            # unsaved item of the invoice form: assigning the value, even the
+            # same one, recomputes what depends on it
+            item[name] = value
+
     def _set_fiscal_input(self, name, value):
         """Assign a fiscal field of the line, reaching its fiscal item."""
-        item = self.fiscal_document_line_id
-        if self.id:
-            # saved line: the fiscal item holds the value, and most of the time
-            # it already got it from the same create or write
-            if item and item[name] != value:
-                item[name] = value
-            return
-        self[name] = value
-        if item and not item.id:
-            item[name] = value
+        if not self.id:
+            self[name] = value
+        self._write_fiscal_item(name, value)
+
+    def _fiscal_item_mirror_value(self, name):
+        """Value of a field of the line as its fiscal item keeps it."""
+        self.ensure_one()
+        if name == "name":
+            # the item of a line without label keeps the name of its product
+            return self.name or self.product_id.display_name or False
+        return self[name]
+
+    def _mirror_to_fiscal_item(self, name):
+        mirror = self._FISCAL_ITEM_MIRRORS[name]
+        for line in self:
+            line._write_fiscal_item(mirror, line._fiscal_item_mirror_value(name))
 
     @api.onchange("product_id")
     def _inverse_product_id(self):
-        for line in self:
-            # we use proxy_product_id to avoid triggering _compute_product_fiscal_fields
-            # which would erase custom values such as custom ncm_id
-            line._set_fiscal_input("proxy_product_id", line.product_id)
+        self._mirror_to_fiscal_item("product_id")
         return super()._inverse_product_id()
 
     @api.onchange("name")
     def _inverse_name(self):
-        for line in self:
-            line._set_fiscal_input("proxy_name", line.name)
+        self._mirror_to_fiscal_item("name")
 
     @api.onchange("quantity")
     def _inverse_quantity(self):
-        for line in self:
-            line._set_fiscal_input("proxy_quantity", line.quantity)
+        self._mirror_to_fiscal_item("quantity")
 
     @api.onchange("price_unit")
     def _inverse_price_unit(self):
-        for line in self:
-            line._set_fiscal_input("proxy_price_unit", line.price_unit)
+        self._mirror_to_fiscal_item("price_unit")
 
     @api.onchange("product_uom_id")
     def _inverse_product_uom_id(self):
@@ -315,11 +339,10 @@ class AccountMoveLine(models.Model):
             for name in list(values)
             if self._is_fiscal_line_field(name)
         }
-        for name in ("product_id", "name", "quantity", "price_unit"):
-            if name in values:
-                fiscal.setdefault("proxy_" + name, values[name])
-        if "product_uom_id" in values:
-            fiscal.setdefault("uom_id", values["product_uom_id"])
+        for name, mirror in self._FISCAL_ITEM_MIRRORS.items():
+            # without label, the item is left with the name of its product
+            if name in values and (name != "name" or values[name]):
+                fiscal.setdefault(mirror, values[name])
         return fiscal
 
     @api.model_create_multi
@@ -380,8 +403,9 @@ class AccountMoveLine(models.Model):
                 # saved line being edited in the invoice form: the saved item
                 # only changes when the invoice is saved
                 continue
-            if item[mirror] != line[field.name]:
-                item[mirror] = line[field.name]
+            value = line._fiscal_item_mirror_value(field.name)
+            if item[mirror] != value:
+                item[mirror] = value
         return result
 
     def _lines_from_source_document(self):
