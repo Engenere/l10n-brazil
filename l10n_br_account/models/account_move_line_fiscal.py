@@ -289,8 +289,6 @@ class AccountMoveLineFiscal(models.Model):
     pisst_tax_id = _item(fields.Many2one, "pisst_tax_id")
     pisst_value = _item(fields.Monetary, "pisst_value")
     price_gross = _item(fields.Monetary, "price_gross", readonly=True, copy=False)
-    proxy_company_id = _item(fields.Many2one, "proxy_company_id", copy=False)
-    proxy_partner_id = _item(fields.Many2one, "proxy_partner_id")
     ref_document_item = _item(fields.Integer, "ref_document_item")
     ref_document_related_id = _item(fields.Many2one, "ref_document_related_id")
     service_type_id = _item(fields.Many2one, "service_type_id")

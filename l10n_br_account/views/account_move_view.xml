@@ -140,8 +140,6 @@
                         'journal_id': journal_id,
                         'default_ind_final': ind_final,
                         'default_partner_id': commercial_partner_id,
-                        'default_proxy_partner_id': commercial_partner_id,
-                        'default_proxy_company_id': company_id,
                         'default_currency_id': currency_id or company_currency_id,
                         'default_fiscal_operation_id': fiscal_operation_id,
                         'default_document_type_id': document_type_id
@@ -191,8 +189,6 @@
                     domain here that is checked before the dynamic fiscal
                     placeholders kick in.
                 -->
-                <field name="proxy_company_id" invisible="1" />
-                <field name="proxy_partner_id" invisible="1" />
                 <field name="fiscal_operation_id" invisible="1" />
                 <field name="document_type_id" invisible="1" />
                 <field name="fiscal_operation_type" invisible="1" />
@@ -240,8 +236,6 @@
                         'journal_id': journal_id,
                         'default_partner_id': commercial_partner_id,
                         'default_ind_final': ind_final,
-                        'default_proxy_partner_id': commercial_partner_id,
-                        'default_proxy_company_id': company_id,
                         'default_currency_id': currency_id or company_currency_id,
                         'default_fiscal_operation_id': fiscal_operation_id,
                         'default_document_type_id': document_type_id,
@@ -280,8 +274,6 @@
                 <field name="document_type_id" invisible="1" />
                 <field name="fiscal_operation_type" invisible="1" />
                 <field name="tax_icms_or_issqn" invisible="1" />
-                <field name="proxy_company_id" force_save="1" invisible="1" />
-                <field name="proxy_partner_id" force_save="1" invisible="1" />
                 <field name="price_subtotal" force_save="1" invisible="1" />
                 <field name="price_total" force_save="1" invisible="1" />
                 <field
@@ -352,8 +344,6 @@
                     name="fiscal_price"
                     attrs="{'invisible': [('document_type_id', '=', False)]}"
                 />
-                <field name="proxy_company_id" invisible="1" />
-                <field name="proxy_partner_id" invisible="1" />
                 <field name="amount_currency" invisible="1" />
                 <field name="date" invisible="1" />
                 <field name="date_maturity" invisible="1" />

@@ -163,9 +163,21 @@ class AccountMoveLine(models.Model):
                     if name in values and name not in changed
                 }
                 item_vals = dict(mirrored, **item_vals)
+        move = values.get("move_id")
+        from_invoice = {}
         if values.get("fiscal_document_line_id"):
             item_vals["id"] = values["fiscal_document_line_id"]
-        lines = self.with_context(fiscal_item_values_to_apply=to_apply)
+        elif isinstance(move, dict):
+            # the item of a new line has no fiscal document to take its partner
+            # and company from: they are the ones of the invoice in the form
+            from_invoice = {
+                "partner_id": move.get("commercial_partner_id"),
+                "company_id": move.get("company_id"),
+            }
+            item_vals.update(from_invoice)
+        if changed:
+            from_invoice = {}
+        lines = self.with_context(fiscal_item_values_to_apply=(to_apply, from_invoice))
         return super(AccountMoveLine, lines).onchange(
             dict(values, fiscal_document_line_id=item_vals), field_name, field_onchange
         )
@@ -175,13 +187,20 @@ class AccountMoveLine(models.Model):
         # onchange), once, before the first onchange method runs. The ORM does
         # it at this point for inherited fields: sooner, marking the fields of
         # the line as modified would recompute the values given to the item.
-        to_apply = self.env.context.get("fiscal_item_values_to_apply")
-        if to_apply:
+        to_apply, from_invoice = self.env.context.get(
+            "fiscal_item_values_to_apply", ((), {})
+        )
+        if to_apply or from_invoice:
             item = self.fiscal_document_line_id
             if item and not item.id:
                 for name in to_apply:
                     item[name] = self[name]
+                # last: on the first call the ORM resets what the new item
+                # takes from its fiscal document, which it does not have yet
+                for name, value in from_invoice.items():
+                    item[name] = value
             to_apply.clear()
+            from_invoice.clear()
         return super()._onchange_eval(field_name, onchange, result)
 
     def _has_onchange(self, field, other_fields):
@@ -370,6 +389,9 @@ class AccountMoveLine(models.Model):
                 )
             ):
                 fiscal["document_id"] = document
+                if vals.get("partner_id"):
+                    # the invoice form gives the commercial partner to its lines
+                    fiscal.setdefault("partner_id", vals["partner_id"])
                 pending.append((vals, fiscal))
         if pending:
             parents = Fiscal.with_context(create_from_account=True).create(

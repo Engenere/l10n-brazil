@@ -35,43 +35,9 @@ class FiscalDocumentLine(models.Model):
         ondelete="cascade",
     )
 
-    # -------------------------------------------------------------------------
-    # PARTNER AND COMPANY GIVEN BY THE INVOICE LINE
-    # -------------------------------------------------------------------------
-    # The invoice form gives the partner and the company of a new line to its
-    # fiscal item through these fields. The product, the name, the quantity and
-    # the unit price of the item are written by the invoice line itself.
-
-    proxy_company_id = fields.Many2one(
-        related="document_id.company_id",
-        comodel_name="res.company",
-        string="Company (proxy)",
-        help="Technical Field.",
-        readonly=False,
-        store=True,
-        precompute=True,
-    )
-    proxy_partner_id = fields.Many2one(
-        comodel_name="res.partner",
-        string="Partner (proxy)",
-        help="Technical Field.",
-    )
-
-    company_id = fields.Many2one(
-        related="proxy_company_id",
-        comodel_name="res.company",
-        string="Company",
-        store=True,
-        readonly=False,
-        precompute=True,
-    )
+    # The product, the name, the quantity, the unit and the unit price of the
+    # fiscal item of an invoice line are written by the invoice line.
     uom_id = fields.Many2one(inverse="_inverse_uom_id")
-
-    # Do not depend on `document_id.partner_id`, the inverse is taking care of that
-    @api.depends("proxy_partner_id")
-    def _compute_partner_id(self):
-        for line in self:
-            line.partner_id = line.proxy_partner_id or line.document_id.partner_id
 
     def _compute_price_unit_fiscal(self):  # pylint: disable=missing-return
         # the invoice line gives the price of its fiscal item
