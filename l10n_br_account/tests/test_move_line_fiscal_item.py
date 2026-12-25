@@ -187,6 +187,16 @@ class TestMoveLineFiscalItem(TransactionCase):
         self.assertSameAsFiscalItem(line)
         self.assertEqual(move.amount_total, 50)
 
+    def test_line_without_label(self):
+        """The fiscal item of a line without label has the name of its product."""
+        move = self._create_move(self._line_vals(42))
+        line = move.invoice_line_ids
+        item = line.fiscal_document_line_id
+        line.name = "Label of the line"
+        self.assertEqual(item.name, "Label of the line")
+        line.name = False
+        self.assertEqual(item.name, self.product.display_name)
+
     def test_copy(self):
         """The copy gets fiscal items of its own, in the same order."""
         move = self._create_move(
