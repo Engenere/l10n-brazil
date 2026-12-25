@@ -331,3 +331,31 @@ class TestMoveLineFiscalItem(TransactionCase):
         )
         self.assertSameAsFiscalItem(move.invoice_line_ids)
         self.assertEqual(move.amount_total, 42 + 3 * self.other_product.lst_price)
+
+    def test_item_partner_of_an_invoice_to_a_contact(self):
+        """The item of a line created in the invoice form has the commercial
+        partner, the item of a line created by code has the partner of the
+        fiscal document."""
+        contact = self.env["res.partner"].create(
+            {"name": "Billing contact", "parent_id": self.partner.id, "type": "invoice"}
+        )
+        Move = self.env["account.move"].with_context(default_move_type="out_invoice")
+        move = Move.create(
+            dict(
+                self.move_vals,
+                partner_id=contact.id,
+                invoice_line_ids=[Command.create(self._line_vals(42))],
+            )
+        )
+        item = move.invoice_line_ids.fiscal_document_line_id
+        self.assertEqual(item.partner_id, contact)
+
+        move_form = Form(Move)
+        move_form.partner_id = contact
+        move_form.document_type_id = self.env.ref("l10n_br_fiscal.document_55")
+        move_form.fiscal_operation_id = self.operation
+        with move_form.invoice_line_ids.new() as line_form:
+            line_form.product_id = self.product
+        item = move_form.save().invoice_line_ids.fiscal_document_line_id
+        self.assertEqual(item.partner_id, self.partner)
+        self.assertEqual(item.company_id, self.company)
