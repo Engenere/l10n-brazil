@@ -191,7 +191,7 @@ class AccountMoveFiscal(models.Model):
     )
     document_date = _document(fields.Datetime, "document_date", copy=False)
     document_key = _document(fields.Char, "document_key", copy=False)
-    document_number = _document(fields.Char, "document_number", copy=False)
+    document_number = _document(fields.Char, "document_number", copy=False, store=True)
     document_related_ids = _document(
         fields.One2many, "document_related_ids", copy=False
     )
@@ -200,7 +200,7 @@ class AccountMoveFiscal(models.Model):
         fields.Many2one, "document_serie_id", readonly=True, copy=False
     )
     document_type = _document(fields.Char, "document_type", readonly=True, copy=False)
-    document_type_id = _document(fields.Many2one, "document_type_id")
+    document_type_id = _document(fields.Many2one, "document_type_id", store=True)
     edoc_purpose = _document(
         fields.Selection, "edoc_purpose", readonly=True, copy=False
     )
@@ -217,7 +217,7 @@ class AccountMoveFiscal(models.Model):
         fields.Monetary, "fiscal_amount_untaxed", readonly=True, copy=False
     )
     fiscal_line_ids = _document(fields.One2many, "fiscal_line_ids", copy=False)
-    fiscal_operation_id = _document(fields.Many2one, "fiscal_operation_id")
+    fiscal_operation_id = _document(fields.Many2one, "fiscal_operation_id", store=True)
     fiscal_total_without_rtc = _document(
         fields.Monetary, "fiscal_total_without_rtc", readonly=True, copy=False
     )
@@ -259,7 +259,9 @@ class AccountMoveFiscal(models.Model):
     public_entity_type = _document(fields.Selection, "public_entity_type")
     rps_number = _document(fields.Char, "rps_number", copy=False)
     service_provider = _document(fields.Selection, "service_provider")
-    state_edoc = _document(fields.Selection, "state_edoc", readonly=True, copy=False)
+    state_edoc = _document(
+        fields.Selection, "state_edoc", readonly=True, copy=False, store=True
+    )
     state_fiscal = _document(fields.Selection, "state_fiscal", copy=False)
     total_weight = _document(fields.Float, "total_weight")
     transport_modal = _document(fields.Selection, "transport_modal")

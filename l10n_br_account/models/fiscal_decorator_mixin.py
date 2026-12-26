@@ -10,14 +10,19 @@ def fiscal_related(link):
     """Return a function that declares, on an accounting model, a field of the
     fiscal record its ``link`` many2one points to."""
 
-    def declare(field_type, name, readonly=False, copy=True):
-        return field_type(
-            related=f"{link}.{name}",
-            related_sudo=False,
-            readonly=readonly,
-            copy=copy,
-            required=False,
-        )
+    def declare(field_type, name, readonly=False, copy=True, store=False):
+        attrs = {
+            "related": f"{link}.{name}",
+            "readonly": readonly,
+            "copy": copy,
+            "required": False,
+        }
+        if store:
+            # a column of the accounting model, to order and group by it
+            attrs.update(store=True, precompute=True)
+        else:
+            attrs["related_sudo"] = False
+        return field_type(**attrs)
 
     return declare
 
@@ -42,6 +47,34 @@ class FiscalDecoratorMixin(models.AbstractModel):
     @tools.ormcache()
     def _fiscal_field_names(self):
         return frozenset(name for name in self._fields if self._is_fiscal_field(name))
+
+    @api.model
+    @tools.ormcache()
+    def _fiscal_stored_input_names(self):
+        """Fiscal fields that are also a column of the record and can be
+        written through it."""
+        return frozenset(
+            name
+            for name in self._fiscal_field_names()
+            if self._fields[name].store and not self._fields[name].readonly
+        )
+
+    def write(self, vals):
+        stored = self._fiscal_stored_input_names().intersection(vals)
+        if not stored or vals.get(self._fiscal_link):
+            return super().write(vals)
+        # the value has nowhere to go without a fiscal record: left in the
+        # column of the record, it would say the record is a fiscal one
+        without = self.filtered(lambda record: not record[self._fiscal_link])
+        if not without:
+            return super().write(vals)
+        result = True
+        if self - without:
+            result = super(FiscalDecoratorMixin, self - without).write(vals)
+        rest = {name: value for name, value in vals.items() if name not in stored}
+        if rest:
+            result = super(FiscalDecoratorMixin, without).write(rest)
+        return result
 
     # -------------------------------------------------------------------------
     # SEARCH
