@@ -2,27 +2,24 @@
 # Copyright 2026 Engenere.
 # License AGPL-3 - See http://www.gnu.org/licenses/agpl-3.0.html
 
-import logging
-
-from odoo import api, models
+from odoo import api, models, tools
 from odoo.osv import expression
-from odoo.tools import mute_logger
-
-_logger = logging.getLogger(__name__)
 
 
-class InheritsCheckMuteLogger(mute_logger):
-    """
-    Mute the Model#_inherits_check warning
-    because the _inherits field is not required.
-    (some account.move may have no fiscal document)
-    """
+def fiscal_related(link):
+    """Return a function that declares, on an accounting model, a field of the
+    fiscal record its ``link`` many2one points to."""
 
-    def filter(self, record):
-        msg = record.getMessage()
-        if "Field definition for _inherits reference" in msg:
-            return 0
-        return super().filter(record)
+    def declare(field_type, name, readonly=False, copy=True):
+        return field_type(
+            related=f"{link}.{name}",
+            related_sudo=False,
+            readonly=readonly,
+            copy=copy,
+            required=False,
+        )
+
+    return declare
 
 
 class FiscalDecoratorMixin(models.AbstractModel):
@@ -30,7 +27,6 @@ class FiscalDecoratorMixin(models.AbstractModel):
     _description = """Edit a fiscal document (line) through the accounting
     record that points to it: the fiscal fields of the accounting record are
     related fields over ``_fiscal_link``."""
-    _fiscal_decorator_model = None
 
     # many2one of the model to its fiscal record
     _fiscal_link = None
@@ -38,29 +34,14 @@ class FiscalDecoratorMixin(models.AbstractModel):
     _FISCAL_MIRRORS = {}
 
     @api.model
-    def _inherits_check(self):
-        """
-        Overriden to avoid the super method to set the fiscal_document(_line)_id
-        field as required.
-        """
-        with InheritsCheckMuteLogger("odoo.models"):  # mute spurious warnings
-            res = super()._inherits_check()
-        if self._fiscal_decorator_model is not None:
-            field_name = self._inherits[self._fiscal_decorator_model]
-            field = self._fields.get(field_name)
-            field.required = False  # unset the required = True assignement
-        return res
-
-    @api.model_create_multi
-    def create(self, vals_list):
-        if self._fiscal_decorator_model is not None:
-            self = self.with_context(create_from_account=True)
-        return super().create(vals_list)
-
-    @api.model
     def _is_fiscal_field(self, name):
         field = self._fields.get(name)
         return bool(field) and field.related == f"{self._fiscal_link}.{name}"
+
+    @api.model
+    @tools.ormcache()
+    def _fiscal_field_names(self):
+        return frozenset(name for name in self._fields if self._is_fiscal_field(name))
 
     # -------------------------------------------------------------------------
     # SEARCH
@@ -112,16 +93,45 @@ class FiscalDecoratorMixin(models.AbstractModel):
 
     @api.model
     def _pop_fiscal_vals(self, values):
-        """Take the values of the fiscal record out of the ones of the record."""
+        """Take the values of the fiscal record out of the ones of the record.
+
+        That includes the fields only the fiscal record has: a module that
+        extends the fiscal document gives it values through the invoice without
+        having to declare its fields on the invoice.
+        """
+        fiscal_model = self.env[self._fields[self._fiscal_link].comodel_name]
         fiscal = {
             name: values.pop(name)
             for name in list(values)
             if self._is_fiscal_field(name)
+            or (name not in self._fields and name in fiscal_model._fields)
         }
         for name, mirror in self._FISCAL_MIRRORS.items():
             if name in values:
                 fiscal.setdefault(mirror, values[name])
         return fiscal
+
+    @api.model
+    def _fiscal_default_vals(self):
+        """Defaults the context or the user gives to the fiscal fields of a new
+        record. The fiscal record adds its own ones when it is created."""
+        defaults = self.default_get(list(self._fiscal_field_names()))
+        return {
+            name: value
+            for name, value in defaults.items()
+            if self._is_fiscal_field(name)
+        }
+
+    @api.model
+    def _add_missing_default_values(self, values):
+        # those defaults go to the fiscal record when it is created (see
+        # _fiscal_default_vals), not afterwards through the related fields
+        defaults = super()._add_missing_default_values(values)
+        fiscal_names = self._fiscal_field_names()
+        for name in [name for name in defaults if name not in values]:
+            if name in fiscal_names:
+                del defaults[name]
+        return defaults
 
     def _write_fiscal(self, name, value):
         """Give a value to the fiscal record."""
@@ -196,6 +206,28 @@ class FiscalDecoratorMixin(models.AbstractModel):
         """Values a fiscal record not created yet takes from the form."""
         return {}
 
+    @api.model
+    def _fiscal_onchange_values(self, values):
+        """Values of the form, completed for the records nested in it."""
+        return values
+
+    @api.model
+    def _fiscal_nested_values(self, values):
+        """Values of a record nested in the form of another one, with the
+        unsaved copy of its fiscal record."""
+        link = self._fiscal_link
+        if isinstance(values.get(link), dict):
+            return values
+        fiscal_vals = {
+            name: value for name, value in values.items() if self._is_fiscal_field(name)
+        }
+        for name, mirror in self._FISCAL_MIRRORS.items():
+            if name in values:
+                fiscal_vals.setdefault(mirror, values[name])
+        if values.get(link):
+            fiscal_vals["id"] = values[link]
+        return dict(values, **{link: fiscal_vals})
+
     def onchange(self, values, field_name, field_onchange):
         """Edit the fiscal record as an unsaved copy.
 
@@ -252,8 +284,9 @@ class FiscalDecoratorMixin(models.AbstractModel):
         if changed:
             given = {}
         records = self.with_context(**{self._fiscal_apply_key(): (to_apply, given)})
+        values = dict(self._fiscal_onchange_values(values), **{link: fiscal_vals})
         return super(FiscalDecoratorMixin, records).onchange(
-            dict(values, **{link: fiscal_vals}), field_name, field_onchange
+            values, field_name, field_onchange
         )
 
     @api.model

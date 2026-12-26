@@ -27,7 +27,6 @@ from .constants import (
 
 class AccountMove(models.Model):
     _name = "account.move"
-    _fiscal_decorator_model = "l10n_br_fiscal.document"
     _inherit = [
         _name,
         "l10n_br_account.decorator.mixin",
@@ -36,15 +35,15 @@ class AccountMove(models.Model):
 
     # an account.move has normally 0 or 1 related fiscal document:
     # - 0 when it is not related to a Brazilian company for instance.
-    # - 1 otherwise (usually). In this case the _inherits system
-    # makes it easy to edit all the fiscal document (lines) fields
-    # through the account.move form.
+    # - 1 otherwise (usually). In this case the fields of the fiscal
+    # document are edited through the account.move form, as related
+    # fields over fiscal_document_id (see account_move_fiscal.py).
     # in some rare cases an account.move may have several fiscal
     # documents (1 on each account.move.line). In this case
     # fiscal_document_id might be used only to sync the "main" fiscal
     # document (or the one currently imported or edited). In this case,
     # fiscal_document_ids contains all the line fiscal documents.
-    _inherits = {_fiscal_decorator_model: "fiscal_document_id"}
+    _fiscal_link = "fiscal_document_id"
 
     _order = "date DESC, name DESC"
 
@@ -74,24 +73,25 @@ class AccountMove(models.Model):
 
     fiscal_operation_type = fields.Selection(
         selection=FISCAL_IN_OUT_ALL,
-        related=None,
         compute="_compute_fiscal_operation_type",
     )
 
     @api.onchange("partner_id")
     def _inverse_partner_id(self):
         for move in self:
-            move.proxy_partner_id = move.partner_id
+            move._set_fiscal_input("proxy_partner_id", move.partner_id)
 
     @api.onchange("partner_shipping_id")
     def _inverse_partner_shipping_id(self):
         for move in self:
-            move.proxy_partner_shipping_id = move.partner_shipping_id
+            move._set_fiscal_input(
+                "proxy_partner_shipping_id", move.partner_shipping_id
+            )
 
     @api.onchange("company_id")
     def _inverse_company_id(self):
         for move in self:
-            move.proxy_company_id = move.company_id
+            move._set_fiscal_input("proxy_company_id", move.company_id)
 
     # account.move.user_id is a related field pointing to invoice_user_id,
     # so it may not be present in create/write vals. We sync from
@@ -99,7 +99,7 @@ class AccountMove(models.Model):
     @api.onchange("invoice_user_id")
     def _inverse_user_id(self):
         for move in self:
-            move.proxy_user_id = move.invoice_user_id
+            move._set_fiscal_input("proxy_user_id", move.invoice_user_id)
 
     @api.model
     def _sync_proxy_fields_vals(self, vals):
@@ -114,8 +114,26 @@ class AccountMove(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        """Create the fiscal document of the moves that have a document type."""
+        vals_list = [dict(vals) for vals in vals_list]
+        Document = self.env["l10n_br_fiscal.document"].with_context(
+            create_from_account=True
+        )
+        defaults = self._fiscal_default_vals()
+        pending = []
         for vals in vals_list:
             self._sync_proxy_fields_vals(vals)
+            given = self._pop_fiscal_vals(vals)
+            fiscal = dict(defaults, **given)
+            if vals.get("fiscal_document_id"):
+                if given:
+                    Document.browse(vals["fiscal_document_id"]).write(given)
+            elif fiscal.get("document_type_id") or fiscal.get("document_serie_id"):
+                pending.append((vals, fiscal))
+        if pending:
+            documents = Document.create([fiscal for _vals, fiscal in pending])
+            for (vals, _fiscal), document in zip(pending, documents, strict=True):
+                vals["fiscal_document_id"] = document.id
         return super().create(vals_list)
 
     def write(self, vals):
@@ -180,7 +198,6 @@ class AccountMove(models.Model):
         return "invoice_line_ids"
 
     def _get_report_fiscal_totals(self):
-        # _inherits brings the fields of the fiscal document, not its methods
         self.ensure_one()
         return (
             self.fiscal_document_id._get_report_fiscal_totals()
@@ -193,8 +210,8 @@ class AccountMove(models.Model):
         """Propagate ind_final from the invoice header to its lines.
 
         The document mixin defines the same onchange on
-        l10n_br_fiscal.document, but account.move uses _inherits (not
-        _inherit) to delegate to the fiscal document, so the mixin's
+        l10n_br_fiscal.document, but account.move only has the fields of
+        the fiscal document, not its methods, so the mixin's
         @api.onchange never fires in the account.move Form context.
         We must re-declare it here so the Form triggers it when
         ind_final changes (e.g. after a partner_id change that
@@ -413,7 +430,7 @@ class AccountMove(models.Model):
 
     def _get_protected_vals(self, vals, records):
         """
-        Overriden to deal with _inherits and the fiscal document(.line)
+        Overriden to deal with the fields of the fiscal document(.line)
         WARNING: override is not calling the super method! (TODO fix if possible)
         """
         protected = set()
@@ -805,9 +822,9 @@ class AccountMove(models.Model):
                 )
 
                 # amount_tax_(not_)included are NOT repeated here: they are
-                # delegated to the fiscal line through _inherits and writing
-                # them along with a new fiscal_document_line_id in the same
-                # vals would be ambiguous (old or new parent record?).
+                # fields of the fiscal line and writing them along with a new
+                # fiscal_document_line_id in the same vals would be ambiguous
+                # (old or new fiscal line?).
                 invoice_line_write_vals.append(
                     (
                         1,

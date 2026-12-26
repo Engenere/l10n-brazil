@@ -4,15 +4,9 @@
 
 from odoo import fields, models
 
+from .fiscal_decorator_mixin import fiscal_related
 
-def _item(field_type, name, readonly=False, copy=True):
-    return field_type(
-        related=f"fiscal_document_line_id.{name}",
-        related_sudo=False,
-        readonly=readonly,
-        copy=copy,
-        required=False,
-    )
+_item = fiscal_related("fiscal_document_line_id")
 
 
 # pylint: disable=consider-merging-classes-inherited

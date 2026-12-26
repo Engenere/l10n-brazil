@@ -14,6 +14,6 @@ from . import account_move_line
 from . import document
 from . import document_line
 from . import account_incoterms
-from . import ir_model_data
 from . import account_journal
 from . import account_move_line_fiscal
+from . import account_move_fiscal

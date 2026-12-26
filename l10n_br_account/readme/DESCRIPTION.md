@@ -8,10 +8,10 @@ O módulo atende desde a automação na emissão de notas para empresas do Simpl
 
 A arquitetura do módulo compõe os modelos fiscais e contábeis sem repetir os campos fiscais nas tabelas contábeis:
 
-*   **account.move** herda de **l10n_br_fiscal.document** pelo mecanismo de herança por composição `_inherits` do Odoo.
+*   **account.move** aponta para **l10n_br_fiscal.document** pelo campo `fiscal_document_id` e mostra os campos do documento como campos `related`, declarados em `models/account_move_fiscal.py`. Só a fatura com tipo de documento fiscal tem documento fiscal.
 *   **account.move.line** aponta para **l10n_br_fiscal.document.line** pelo campo `fiscal_document_line_id` e mostra os campos fiscais do item como campos `related`, declarados em `models/account_move_line_fiscal.py`. Só a linha de produto de uma fatura com documento fiscal tem item fiscal.
 
-Os campos fiscais da linha não são colunas de `account.move.line`: os lançamentos podem ser filtrados por eles, mas não agrupados nem ordenados. Um campo novo do `l10n_br_fiscal.document.line.mixin` precisa ser declarado também em `models/account_move_line_fiscal.py`.
+Os campos fiscais não são colunas de `account.move` nem de `account.move.line`: faturas e lançamentos podem ser filtrados por eles, mas não agrupados nem ordenados. Um campo novo do `l10n_br_fiscal.document.mixin` ou do `l10n_br_fiscal.document.line.mixin` precisa ser declarado também em `models/account_move_fiscal.py` ou em `models/account_move_line_fiscal.py`. Um módulo que acrescenta campos ao documento fiscal declara na fatura os que lê por ela; os valores dados ao criar a fatura chegam ao documento mesmo sem essa declaração.
 
 Esta abordagem, análoga ao *Decorator Pattern*, oferece as seguintes vantagens:
 
@@ -19,7 +19,7 @@ Esta abordagem, análoga ao *Decorator Pattern*, oferece as seguintes vantagens:
 
 2.  **Baixíssima Redundância de Dados**: A composição evita a duplicação de centenas de campos fiscais nas tabelas contábeis. A "fonte da verdade" fiscal é sempre o registro em `l10n_br_fiscal.document`, garantindo um banco de dados normalizado e consistente.
 
-3.  **Modularidade e Manutenção**: A lógica fiscal complexa permanece encapsulada no `l10n_br_fiscal`. Para assegurar a reatividade dos campos computados na interface da fatura, o módulo utiliza um *mixin* especializado (`l10n_br_account.decorator.mixin`) que gerencia a herança de métodos e campos dinâmicos.
+3.  **Modularidade e Manutenção**: A lógica fiscal complexa permanece encapsulada no `l10n_br_fiscal`. Para assegurar a reatividade dos campos computados na interface da fatura, o módulo utiliza um *mixin* (`l10n_br_account.decorator.mixin`) com o qual a fatura e a linha criam, editam e buscam o registro fiscal para o qual apontam.
 
 # Principais Funcionalidades e Casos de Uso
 
@@ -61,7 +61,7 @@ Vale a pena mencionar que lançamentos de Custo da Mercadoria Vendida (CMV) e ou
 
 A arquitetura suporta cenários onde um único lançamento financeiro (`account.move`) agrupa múltiplos documentos fiscais, como uma fatura única para pagar vários Conhecimentos de Transporte (CT-e). Esta flexibilidade é garantida por três campos-chave:
 
-*   **account.move.fiscal_document_id**: O campo `Many2one` que implementa o `_inherits`. Representa o documento fiscal "principal" ou em edição na interface da fatura.
+*   **account.move.fiscal_document_id**: O campo `Many2one` que liga a fatura ao documento fiscal. Representa o documento fiscal "principal" ou em edição na interface da fatura.
 
 *   **account.move.line.fiscal_document_line_id**: O pilar da arquitetura. Permite que **cada linha** da fatura aponte para uma linha de um documento fiscal distinto. É isso que possibilita agregar múltiplos documentos em um único `account.move`.
 
@@ -81,7 +81,7 @@ Como consequência, existe uma redundância mínima e gerenciada. Considerando o
 
 # A Separação Estratégica dos Mixins Fiscais
 
-No caso do `account.move`, o objetivo era obter os campos do `l10n_br_fiscal.document` sem duplicá-los (o que o `_inherits` faz perfeitamente), mas também precisávamos de seus métodos (como `_compute_fiscal_tax_ids` ou `_compute_tax_fields`). Se usássemos `_inherit` no mixin principal (`l10n_br_fiscal.document.mixin`), teríamos os métodos, mas os campos seriam duplicados, quebrando o princípio de normalização.
+No caso do `account.move`, o objetivo era obter os campos do `l10n_br_fiscal.document` sem duplicá-los (o que os campos `related` fazem), mas também precisávamos de seus métodos (como `_compute_fiscal_tax_ids` ou `_compute_tax_fields`). Se usássemos `_inherit` no mixin principal (`l10n_br_fiscal.document.mixin`), teríamos os métodos, mas os campos seriam duplicados, quebrando o princípio de normalização.
 
 Por outro lado, modelos como `sale.order` e `purchase.order` não são uma representação de um documento fiscal, mas sim precursores dele. Portanto, eles podem usar uma herança simples (`_inherit`) diretamente no mixin principal (`l10n_br_fiscal.document.mixin`), pois precisam tanto dos campos quanto dos métodos para preparar os dados que serão posteriormente utilizados na geração do documento fiscal.
 

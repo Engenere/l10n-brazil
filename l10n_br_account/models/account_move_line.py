@@ -137,6 +137,15 @@ class AccountMoveLine(models.Model):
             "company_id": move.get("company_id"),
         }
 
+    @api.model
+    def _fiscal_onchange_values(self, values):
+        move = values.get("move_id")
+        if isinstance(move, dict):
+            # the new items take their fiscal document from the invoice
+            move = self.env["account.move"]._fiscal_nested_values(move)
+            values = dict(values, move_id=move)
+        return values
+
     def _fiscal_mirror_value(self, name):
         if name == "name":
             # the item of a line without label keeps the name of its product
@@ -219,12 +228,14 @@ class AccountMoveLine(models.Model):
         )
         documents = {move.id: move.fiscal_document_id.id for move in moves}
         Fiscal = self.env["l10n_br_fiscal.document.line"]
+        defaults = self._fiscal_default_vals()
         pending = []
         for vals in vals_list:
-            fiscal = self._pop_fiscal_vals(vals)
+            given = self._pop_fiscal_vals(vals)
+            fiscal = dict(defaults, **given)
             if vals.get("fiscal_document_line_id"):
-                if fiscal:
-                    Fiscal.browse(vals["fiscal_document_line_id"]).write(fiscal)
+                if given:
+                    Fiscal.browse(vals["fiscal_document_line_id"]).write(given)
                 continue
             document = documents.get(vals.get("move_id"))
             if (

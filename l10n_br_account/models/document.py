@@ -33,13 +33,12 @@ class FiscalDocument(models.Model):
     )
 
     # -------------------------------------------------------------------------
-    # PROXY FIELDS FOR _inherits SHADOWED NAMES
+    # PROXY FIELDS FOR THE NAMES SHARED WITH THE INVOICE
     # -------------------------------------------------------------------------
-    # When using _inherits (delegation), fields with identical names on both
-    # the child and delegated model may not synchronize correctly. To avoid
-    # ORM sync issues, we define proxy_* fields as plain stored fields. Then
-    # the actual fields point to the proxies via related, ensuring
-    # consistency and editability. Same pattern used in document_line.py.
+    # The invoice and its fiscal document both have a company, a partner, a
+    # shipping partner and a user. The invoice writes its values in the proxy_*
+    # fields of the document, and the fields of the document with the shared
+    # names read them from there.
 
     proxy_company_id = fields.Many2one(
         comodel_name="res.company",
@@ -226,37 +225,12 @@ class FiscalDocument(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        """
-        It's not allowed to create a fiscal document line without a document_type_id
-        anyway. But instead of letting Odoo crash in this case we simply avoid creating
-        the record. This makes it possible to create an account.move without a
-        fiscal_document_id despite the _inherits system:
-        Odoo will write NULL as the value in this case.
-        """
         for vals in vals_list:
             self._sync_shadow_fields(vals)
-
-        if self._context.get("create_from_account"):
-            filtered_vals_list = []
-            for values in vals_list:
-                if values.get("document_type_id") or values.get("document_serie_id"):
-                    # we also disable the fiscal_line_ids creation here to
-                    # let the ORM create them later from the account.move.line records
-                    values.update({"fiscal_line_ids": False})
-                    filtered_vals_list.append(values)
-            return super().create(filtered_vals_list)
-        else:
-            return super().create(vals_list)
-
-    def _update_cache(self, values, validate=True):
-        """
-        Overriden to avoid raising error with ensure_one() in super()
-        when called from some account.move onchange
-        as we allow empty fiscal document in account.move.
-        """
-        if len(self) == 0:
-            return
-        return super()._update_cache(values, validate)
+            if self._context.get("create_from_account"):
+                # the fiscal lines come later, from the account.move.line records
+                vals["fiscal_line_ids"] = False
+        return super().create(vals_list)
 
     @api.returns("mail.message", lambda value: value.id)
     def message_post(self, **kwargs):
