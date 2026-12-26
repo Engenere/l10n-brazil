@@ -1,9 +1,11 @@
 # Copyright (C) 2025 - TODAY Raphaël Valyi - Akretion
+# Copyright 2026 Engenere.
 # License AGPL-3 - See http://www.gnu.org/licenses/agpl-3.0.html
 
 import logging
 
 from odoo import api, models
+from odoo.osv import expression
 from odoo.tools import mute_logger
 
 _logger = logging.getLogger(__name__)
@@ -25,10 +27,15 @@ class InheritsCheckMuteLogger(mute_logger):
 
 class FiscalDecoratorMixin(models.AbstractModel):
     _name = "l10n_br_account.decorator.mixin"
-    _description = """A mixin to decorate l10n_br_fiscal_document(.line) easily.
-    It specially deals with related and compute fields inherited with _inherits.
-    """
+    _description = """Edit a fiscal document (line) through the accounting
+    record that points to it: the fiscal fields of the accounting record are
+    related fields over ``_fiscal_link``."""
     _fiscal_decorator_model = None
+
+    # many2one of the model to its fiscal record
+    _fiscal_link = None
+    # field of the record -> field of the fiscal record that keeps the same value
+    _FISCAL_MIRRORS = {}
 
     @api.model
     def _inherits_check(self):
@@ -46,5 +53,240 @@ class FiscalDecoratorMixin(models.AbstractModel):
 
     @api.model_create_multi
     def create(self, vals_list):
-        self = self.with_context(create_from_account=True)
+        if self._fiscal_decorator_model is not None:
+            self = self.with_context(create_from_account=True)
         return super().create(vals_list)
+
+    @api.model
+    def _is_fiscal_field(self, name):
+        field = self._fields.get(name)
+        return bool(field) and field.related == f"{self._fiscal_link}.{name}"
+
+    # -------------------------------------------------------------------------
+    # SEARCH
+    # -------------------------------------------------------------------------
+
+    def _where_calc(self, domain, active_test=True):
+        return super()._where_calc(self._fiscal_domain(domain), active_test)
+
+    @api.model
+    def _fiscal_domain(self, domain):
+        """Make a record without fiscal record match what an empty fiscal field
+        matches, as it did when the fiscal fields were inherited.
+
+        Searching a related field only reaches the records that have a fiscal
+        record: ``("fiscal_operation_id", "=", False)`` would leave out the
+        lines of an invoice without fiscal document.
+        """
+
+        def is_fiscal_leaf(leaf):
+            return (
+                not isinstance(leaf, str)
+                and isinstance(leaf[0], str)
+                and self._is_fiscal_field(leaf[0])
+            )
+
+        if not any(is_fiscal_leaf(leaf) for leaf in domain):
+            return domain
+        result = []
+        for leaf in expression.distribute_not(expression.normalize_domain(domain)):
+            if is_fiscal_leaf(leaf) and self._fiscal_leaf_matches_empty(*leaf):
+                result += ["|", (self._fiscal_link, "=", False)]
+            result.append(leaf)
+        return result
+
+    @api.model
+    def _fiscal_leaf_matches_empty(self, name, operator, value):
+        if self._fields[name].type in ("one2many", "many2many"):
+            return False
+        if operator == "=":
+            return value is False or value is None
+        if operator in ("in", "not in") and not isinstance(value, bool):
+            has_empty = any(item is False or item is None for item in value)
+            return has_empty if operator == "in" else not has_empty
+        return bool(value) and operator in expression.NEGATIVE_TERM_OPERATORS
+
+    # -------------------------------------------------------------------------
+    # VALUES GIVEN TO THE FISCAL RECORD
+    # -------------------------------------------------------------------------
+
+    @api.model
+    def _pop_fiscal_vals(self, values):
+        """Take the values of the fiscal record out of the ones of the record."""
+        fiscal = {
+            name: values.pop(name)
+            for name in list(values)
+            if self._is_fiscal_field(name)
+        }
+        for name, mirror in self._FISCAL_MIRRORS.items():
+            if name in values:
+                fiscal.setdefault(mirror, values[name])
+        return fiscal
+
+    def _write_fiscal(self, name, value):
+        """Give a value to the fiscal record."""
+        fiscal = self[self._fiscal_link]
+        if not fiscal:
+            return
+        if self.id:
+            # saved record: most of the time the fiscal record already got the
+            # value from the same create or write
+            if fiscal[name] != value:
+                fiscal[name] = value
+        elif not fiscal.id:
+            # unsaved fiscal record of the form: assigning the value, even the
+            # same one, recomputes what depends on it
+            fiscal[name] = value
+
+    def _set_fiscal_input(self, name, value):
+        """Assign a fiscal field of the record, reaching its fiscal record."""
+        if not self.id:
+            self[name] = value
+        self._write_fiscal(name, value)
+
+    def _fiscal_mirror_value(self, name):
+        """Value of a field of the record as its fiscal record keeps it."""
+        self.ensure_one()
+        return self[name]
+
+    def _mirror_to_fiscal(self, name):
+        mirror = self._FISCAL_MIRRORS[name]
+        for record in self:
+            record._write_fiscal(mirror, record._fiscal_mirror_value(name))
+
+    def _fiscal_mirror_is_frozen(self):
+        """Whether the fiscal record keeps its own values, whatever the ORM
+        computes on the record."""
+        return False
+
+    def _compute_field_value(self, field):
+        """Carry to the fiscal record what the ORM computes on the record.
+
+        Values the ORM computes by itself reach no inverse: without this the
+        fiscal record keeps the former ones.
+        """
+        result = super()._compute_field_value(field)
+        mirror = self._FISCAL_MIRRORS.get(field.name)
+        if not mirror:
+            return result
+        for record in self:
+            fiscal = record[self._fiscal_link]
+            if not fiscal or record._fiscal_mirror_is_frozen():
+                continue
+            if fiscal.id and record._origin and not record.id:
+                # saved record being edited in the form: the saved fiscal record
+                # only changes when the form is saved
+                continue
+            value = record._fiscal_mirror_value(field.name)
+            if fiscal[mirror] != value:
+                fiscal[mirror] = value
+        return result
+
+    # -------------------------------------------------------------------------
+    # FORM
+    # -------------------------------------------------------------------------
+
+    @api.model
+    def _fiscal_onchange_applies(self, values, shown):
+        """Whether the form edits a fiscal record."""
+        return bool(shown)
+
+    @api.model
+    def _fiscal_onchange_new_vals(self, values):
+        """Values a fiscal record not created yet takes from the form."""
+        return {}
+
+    def onchange(self, values, field_name, field_onchange):
+        """Edit the fiscal record as an unsaved copy.
+
+        The form shows the fiscal record through related fields and the fiscal
+        engine recomputes it while the user types. The record it works on is
+        built here from the values of the form, as the ORM does for the parent
+        of an ``_inherits``, so that nothing reaches the saved fiscal record
+        before the form is saved, an imported one included.
+        """
+        link = self._fiscal_link
+        shown = [name for name in field_onchange if self._is_fiscal_field(name)]
+        if not link or not self._fiscal_onchange_applies(values, shown):
+            return super().onchange(values, field_name, field_onchange)
+        changed = [field_name] if isinstance(field_name, str) else field_name or []
+        # what the fiscal record keeps of the record itself: its field -> value
+        mirrored = {
+            mirror: values[name]
+            for name, mirror in self._FISCAL_MIRRORS.items()
+            if name in values and name not in changed
+        }
+        fiscal_vals = {}
+        if not changed:
+            # first call: the ORM only adds the defaults (company, operation...)
+            # once the record is built, too late for the fiscal record; and the
+            # defaults of the fiscal record itself are no longer inherited
+            missing = [name for name in shown if name not in values]
+            defaults = self.default_get(missing)
+            defaults.update(
+                self.env[self._fields[link].comodel_name].default_get(
+                    [name for name in missing if name not in defaults]
+                )
+            )
+            values = dict(values, **defaults)
+            fiscal_vals = {name: values[name] for name in shown if name in values}
+            fiscal_vals = dict(mirrored, **fiscal_vals)
+            to_apply = list(fiscal_vals)
+        else:
+            # the fiscal record starts with the other values of the form; the
+            # changed ones are applied later, to recompute what depends on them
+            to_apply = [name for name in changed if name in shown]
+            if link not in changed:
+                fiscal_vals = {
+                    name: values[name]
+                    for name in shown
+                    if name in values and name not in changed
+                }
+                fiscal_vals = dict(mirrored, **fiscal_vals)
+        given = {}
+        if values.get(link):
+            fiscal_vals["id"] = values[link]
+        else:
+            given = self._fiscal_onchange_new_vals(values)
+            fiscal_vals.update(given)
+        if changed:
+            given = {}
+        records = self.with_context(**{self._fiscal_apply_key(): (to_apply, given)})
+        return super(FiscalDecoratorMixin, records).onchange(
+            dict(values, **{link: fiscal_vals}), field_name, field_onchange
+        )
+
+    @api.model
+    def _fiscal_apply_key(self):
+        return f"fiscal_values_to_apply.{self._name}"
+
+    def _onchange_eval(self, field_name, onchange, result):
+        # Apply to the unsaved fiscal record the values given by the form (see
+        # onchange), once, before the first onchange method runs. The ORM does
+        # it at this point for inherited fields: sooner, marking the fields of
+        # the record as modified would recompute the values given to it.
+        to_apply, given = self.env.context.get(self._fiscal_apply_key(), ((), {}))
+        if to_apply or given:
+            fiscal = self[self._fiscal_link]
+            if fiscal and not fiscal.id:
+                for name in to_apply:
+                    fiscal[name] = self[name]
+                # last: on the first call the ORM resets what the new fiscal
+                # record takes from its parent, which it does not have yet
+                for name, value in given.items():
+                    fiscal[name] = value
+            to_apply.clear()
+            given.clear()
+        return super()._onchange_eval(field_name, onchange, result)
+
+    def _has_onchange(self, field, other_fields):
+        """A fiscal field also triggers an onchange when shown fiscal fields
+        depend on it in the fiscal record, as it did when it was inherited."""
+        if super()._has_onchange(field, other_fields):
+            return True
+        if not self._is_fiscal_field(field.name):
+            return False
+        return any(
+            dependent in other_fields
+            for dependent in self.pool.get_dependent_fields(field.related_field)
+        )
