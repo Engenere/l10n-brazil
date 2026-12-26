@@ -213,8 +213,8 @@ class PosOrder(models.Model):
             ).strftime("%m/%d/%Y %H:%M:%S")
 
         return {
-            "status_description": self.account_move.status_description,
-            "status_code": self.account_move.status_code,
+            "status_description": fiscal_document_id.status_description,
+            "status_code": fiscal_document_id.status_code,
             "authorization_protocol": fiscal_document_id.authorization_protocol,
             "document_key": fiscal_document_id.document_key,
             "document_number": fiscal_document_id.document_number,
