@@ -122,6 +122,41 @@ class TestMoveFiscalDocument(TransactionCase):
             search(domain + [("document_type_id", "!=", self.document_type.id)]), plain
         )
 
+    def test_order_and_group_by_document_fields(self):
+        """The number, the type, the state and the operation of the fiscal
+        document are also columns of the invoice."""
+        plain, first = self.Move.create([self.plain_vals, self.fiscal_vals])
+        second = self.Move.create(self.fiscal_vals)
+        first.fiscal_document_id.document_number = "20"
+        second.fiscal_document_id.document_number = "10"
+        Move = self.env["account.move"]
+        domain = [("id", "in", (plain | first | second).ids)]
+        self.assertEqual(
+            Move.search(
+                domain + [("document_number", "!=", False)], order="document_number"
+            ),
+            second + first,
+        )
+        groups = Move.read_group(domain, ["document_type_id"], ["document_type_id"])
+        self.assertEqual(
+            {
+                group["document_type_id"] and group["document_type_id"][0]: group[
+                    "document_type_id_count"
+                ]
+                for group in groups
+            },
+            {self.document_type.id: 2, False: 1},
+        )
+
+    def test_fiscal_value_needs_a_fiscal_document(self):
+        """Written on a move without fiscal document, a fiscal value is not
+        kept: the move would look like a fiscal one."""
+        plain = self.Move.create(self.plain_vals)
+        plain.write({"fiscal_operation_id": self.operation.id, "ref": "Kept"})
+        self.env.invalidate_all()
+        self.assertFalse(plain.fiscal_operation_id)
+        self.assertEqual(plain.ref, "Kept")
+
     def test_form_new_invoice(self):
         """The form works on a fiscal document that only exists when saved."""
         move_form = Form(self.Move)
