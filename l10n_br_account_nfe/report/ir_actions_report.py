@@ -18,9 +18,9 @@ class IrActionsReport(models.Model):
         if report_name not in ["main_template_danfe_account"]:
             return super()._render_qweb_pdf(report_ref, res_ids, data=data)
 
-        nfe = self.env["account.move"].search([("id", "in", res_ids)])
+        moves = self.env["account.move"].search([("id", "in", res_ids)])
 
-        return self._render_danfe(nfe)
+        return self._render_danfe(moves.fiscal_document_id)
 
     def _render_danfe(self, nfe):
         return super()._render_danfe(nfe=nfe)

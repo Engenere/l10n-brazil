@@ -1,12 +1,47 @@
 # Copyright 2025-TODAY Akretion - Raphaẽl Valyi <raphael.valyi@akretion.com.br>
 # License AGPL-3 - See http://www.gnu.org/licenses/agpl-3.0.html
 
-from odoo import models
+from odoo import fields, models
 from odoo.tools import frozendict
 
 
 class AccountMove(models.Model):
     _inherit = "account.move"
+
+    # fields of the NF-e read through the invoice
+    nfe40_autXML = fields.One2many(
+        related="fiscal_document_id.nfe40_autXML", related_sudo=False, readonly=False
+    )
+    nfe40_detPag = fields.One2many(
+        related="fiscal_document_id.nfe40_detPag", related_sudo=False, readonly=False
+    )
+    nfe40_dup = fields.One2many(
+        related="fiscal_document_id.nfe40_dup", related_sudo=False, readonly=False
+    )
+    nfe40_vDesc = fields.Monetary(
+        related="fiscal_document_id.nfe40_vDesc", related_sudo=False
+    )
+    nfe40_vIPI = fields.Monetary(
+        related="fiscal_document_id.nfe40_vIPI", related_sudo=False
+    )
+    nfe40_vLiq = fields.Monetary(
+        related="fiscal_document_id.nfe40_vLiq", related_sudo=False
+    )
+    nfe40_vNF = fields.Monetary(
+        related="fiscal_document_id.nfe40_vNF", related_sudo=False
+    )
+    nfe40_vOrig = fields.Monetary(
+        related="fiscal_document_id.nfe40_vOrig", related_sudo=False
+    )
+    nfe40_vProd = fields.Monetary(
+        related="fiscal_document_id.nfe40_vProd", related_sudo=False
+    )
+    nfe40_vRetCOFINS = fields.Monetary(
+        related="fiscal_document_id.nfe40_vRetCOFINS", related_sudo=False
+    )
+    nfe40_vRetPIS = fields.Monetary(
+        related="fiscal_document_id.nfe40_vRetPIS", related_sudo=False
+    )
 
     def _compute_imported_terms(self):
         res = super()._compute_imported_terms()
